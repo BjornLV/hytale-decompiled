@@ -1,0 +1,74 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.server.spawning.suppression.system;
+
+import com.hypixel.hytale.component.AddReason;
+import com.hypixel.hytale.component.CommandBuffer;
+import com.hypixel.hytale.component.ComponentType;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.RemoveReason;
+import com.hypixel.hytale.component.ResourceType;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.component.query.Query;
+import com.hypixel.hytale.component.system.RefSystem;
+import com.hypixel.hytale.server.core.entity.UUIDComponent;
+import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent;
+import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import com.hypixel.hytale.server.spawning.SpawningPlugin;
+import com.hypixel.hytale.server.spawning.assets.spawnsuppression.SpawnSuppression;
+import com.hypixel.hytale.server.spawning.spawnmarkers.SpawnMarkerEntity;
+import com.hypixel.hytale.server.spawning.suppression.SpawnSuppressorEntry;
+import com.hypixel.hytale.server.spawning.suppression.component.SpawnSuppressionController;
+import java.util.Map;
+import java.util.UUID;
+import java.util.logging.Level;
+import javax.annotation.Nonnull;
+
+public class SpawnMarkerSuppressionSystem
+extends RefSystem<EntityStore> {
+    private final ComponentType<EntityStore, SpawnMarkerEntity> spawnMarkerEntityComponentType;
+    private final ResourceType<EntityStore, SpawnSuppressionController> spawnSuppressionControllerResourceType;
+    private final ComponentType<EntityStore, UUIDComponent> uuidComponentType = UUIDComponent.getComponentType();
+    private final ComponentType<EntityStore, TransformComponent> transformComponentType = TransformComponent.getComponentType();
+    @Nonnull
+    private final Query<EntityStore> query;
+
+    public SpawnMarkerSuppressionSystem(ComponentType<EntityStore, SpawnMarkerEntity> spawnMarkerEntityComponentType, ResourceType<EntityStore, SpawnSuppressionController> spawnSuppressionControllerResourceType) {
+        this.spawnMarkerEntityComponentType = spawnMarkerEntityComponentType;
+        this.spawnSuppressionControllerResourceType = spawnSuppressionControllerResourceType;
+        this.query = Query.and((Query[])new Query[]{spawnMarkerEntityComponentType, this.uuidComponentType, this.transformComponentType});
+    }
+
+    public void onEntityAdded(@Nonnull Ref<EntityStore> reference, @Nonnull AddReason reason, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        SpawnSuppressionController suppressionController = (SpawnSuppressionController)store.getResource(this.spawnSuppressionControllerResourceType);
+        SpawnMarkerEntity marker = (SpawnMarkerEntity)store.getComponent(reference, this.spawnMarkerEntityComponentType);
+        TransformComponent transform = (TransformComponent)commandBuffer.getComponent(reference, this.transformComponentType);
+        UUIDComponent uuid = (UUIDComponent)commandBuffer.getComponent(reference, this.uuidComponentType);
+        Map<UUID, SpawnSuppressorEntry> spawnSuppressorMap = suppressionController.getSpawnSuppressorMap();
+        spawnSuppressorMap.forEach((id, entry) -> {
+            SpawnSuppression suppression = (SpawnSuppression)SpawnSuppression.getAssetMap().getAsset((Object)entry.getSuppressionId());
+            if (suppression == null) {
+                throw new NullPointerException(String.format("No such suppression with ID %s", entry.getSuppressionId()));
+            }
+            if (!suppression.isSuppressSpawnMarkers()) {
+                return;
+            }
+            double radius = suppression.getRadius();
+            double radiusSquared = radius * radius;
+            if (transform.getPosition().distanceSquaredTo(entry.getPosition()) <= radiusSquared) {
+                marker.suppress((UUID)id);
+                SpawningPlugin.get().getLogger().at(Level.FINEST).log("Suppressing spawn marker %s on add/load", (Object)uuid.getUuid());
+            }
+        });
+    }
+
+    public void onEntityRemove(@Nonnull Ref<EntityStore> reference, @Nonnull RemoveReason reason, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+    }
+
+    @Nonnull
+    public Query<EntityStore> getQuery() {
+        return this.query;
+    }
+}
+

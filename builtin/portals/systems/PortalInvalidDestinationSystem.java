@@ -1,0 +1,92 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.builtin.portals.systems;
+
+import com.hypixel.hytale.builtin.portals.components.PortalDevice;
+import com.hypixel.hytale.builtin.portals.components.PortalDeviceConfig;
+import com.hypixel.hytale.builtin.portals.utils.BlockTypeUtils;
+import com.hypixel.hytale.component.AddReason;
+import com.hypixel.hytale.component.CommandBuffer;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.RemoveReason;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.component.query.AndQuery;
+import com.hypixel.hytale.component.query.Query;
+import com.hypixel.hytale.component.system.RefSystem;
+import com.hypixel.hytale.logger.HytaleLogger;
+import com.hypixel.hytale.math.util.ChunkUtil;
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
+import com.hypixel.hytale.server.core.modules.block.BlockModule;
+import com.hypixel.hytale.server.core.universe.world.World;
+import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
+import java.util.UUID;
+import java.util.logging.Level;
+import javax.annotation.Nonnull;
+
+public class PortalInvalidDestinationSystem
+extends RefSystem<ChunkStore> {
+    public void onEntityAdded(@Nonnull Ref<ChunkStore> ref, @Nonnull AddReason reason, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+        if (reason != AddReason.LOAD) {
+            return;
+        }
+        World originWorld = ((ChunkStore)store.getExternalData()).getWorld();
+        PortalDevice portalDevice = (PortalDevice)commandBuffer.getComponent(ref, PortalDevice.getComponentType());
+        BlockModule.BlockStateInfo blockStateInfo = (BlockModule.BlockStateInfo)commandBuffer.getComponent(ref, BlockModule.BlockStateInfo.getComponentType());
+        World destinationWorld = portalDevice.getDestinationWorld();
+        if (destinationWorld == null) {
+            originWorld.execute(() -> PortalInvalidDestinationSystem.turnOffPortalBlock(originWorld, portalDevice, blockStateInfo));
+        }
+    }
+
+    public void onEntityRemove(@Nonnull Ref<ChunkStore> ref, @Nonnull RemoveReason reason, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+    }
+
+    public Query<ChunkStore> getQuery() {
+        return Query.and((Query[])new Query[]{PortalDevice.getComponentType(), BlockModule.BlockStateInfo.getComponentType()});
+    }
+
+    public static void turnOffPortalsInWorld(@Nonnull World originWorld, @Nonnull World destinationWorld) {
+        UUID destinationWorldUuid = destinationWorld.getWorldConfig().getUuid();
+        Store originStore = originWorld.getChunkStore().getStore();
+        AndQuery entityQuery = Query.and((Query[])new Query[]{PortalDevice.getComponentType(), BlockModule.BlockStateInfo.getComponentType()});
+        originStore.forEachEntityParallel((Query)entityQuery, (id, archetypeChunk, commandBuffer) -> {
+            PortalDevice portalDevice = (PortalDevice)archetypeChunk.getComponent(id, PortalDevice.getComponentType());
+            if (portalDevice == null || !destinationWorldUuid.equals(portalDevice.getDestinationWorldUuid())) {
+                return;
+            }
+            BlockModule.BlockStateInfo blockStateInfo = (BlockModule.BlockStateInfo)archetypeChunk.getComponent(id, BlockModule.BlockStateInfo.getComponentType());
+            originWorld.execute(() -> PortalInvalidDestinationSystem.turnOffPortalBlock(originWorld, portalDevice, blockStateInfo));
+        });
+    }
+
+    private static void turnOffPortalBlock(@Nonnull World world, @Nonnull PortalDevice portalDevice, @Nonnull BlockModule.BlockStateInfo blockStateInfo) {
+        Ref chunkRef = blockStateInfo.getChunkRef();
+        if (!chunkRef.isValid()) {
+            return;
+        }
+        Store store = world.getChunkStore().getStore();
+        WorldChunk worldChunkComponent = (WorldChunk)store.getComponent(chunkRef, WorldChunk.getComponentType());
+        if (worldChunkComponent == null) {
+            return;
+        }
+        int index = blockStateInfo.getIndex();
+        int x = ChunkUtil.xFromBlockInColumn((int)index);
+        int y = ChunkUtil.yFromBlockInColumn((int)index);
+        int z = ChunkUtil.zFromBlockInColumn((int)index);
+        PortalDeviceConfig config = portalDevice.getConfig();
+        BlockType blockType = worldChunkComponent.getBlockType(x, y, z);
+        if (blockType == null) {
+            HytaleLogger.getLogger().at(Level.WARNING).log("Couldn't find portal block at expected location, either " + portalDevice.getBaseBlockTypeKey() + " is misconfigured or the block changed unexpectedly");
+            return;
+        }
+        BlockType offBlockType = BlockTypeUtils.getBlockForState(blockType, config.getOffState());
+        if (offBlockType == null) {
+            HytaleLogger.getLogger().at(Level.WARNING).log("Couldn't find/set off set for portal block, either " + blockType.getId() + " is misconfigured or the block changed unexpectedly");
+            return;
+        }
+        worldChunkComponent.setBlockInteractionState(x, y, z, blockType, config.getOffState(), false);
+    }
+}
+

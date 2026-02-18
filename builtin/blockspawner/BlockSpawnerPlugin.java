@@ -1,0 +1,216 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.builtin.blockspawner;
+
+import com.hypixel.hytale.assetstore.AssetMap;
+import com.hypixel.hytale.assetstore.AssetRegistry;
+import com.hypixel.hytale.assetstore.AssetStore;
+import com.hypixel.hytale.assetstore.map.DefaultAssetMap;
+import com.hypixel.hytale.builtin.blockphysics.PrefabBufferValidator;
+import com.hypixel.hytale.builtin.blockspawner.BlockSpawnerEntry;
+import com.hypixel.hytale.builtin.blockspawner.BlockSpawnerTable;
+import com.hypixel.hytale.builtin.blockspawner.command.BlockSpawnerCommand;
+import com.hypixel.hytale.builtin.blockspawner.state.BlockSpawner;
+import com.hypixel.hytale.component.AddReason;
+import com.hypixel.hytale.component.CommandBuffer;
+import com.hypixel.hytale.component.Component;
+import com.hypixel.hytale.component.ComponentType;
+import com.hypixel.hytale.component.Holder;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.RemoveReason;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.component.data.unknown.UnknownComponents;
+import com.hypixel.hytale.component.query.Query;
+import com.hypixel.hytale.component.system.ISystem;
+import com.hypixel.hytale.component.system.RefSystem;
+import com.hypixel.hytale.logger.HytaleLogger;
+import com.hypixel.hytale.math.Axis;
+import com.hypixel.hytale.math.util.ChunkUtil;
+import com.hypixel.hytale.math.util.HashUtil;
+import com.hypixel.hytale.protocol.GameMode;
+import com.hypixel.hytale.server.core.asset.HytaleAssetStore;
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.Rotation;
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.RotationTuple;
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.VariantRotation;
+import com.hypixel.hytale.server.core.asset.type.item.config.Item;
+import com.hypixel.hytale.server.core.command.system.AbstractCommand;
+import com.hypixel.hytale.server.core.modules.block.BlockModule;
+import com.hypixel.hytale.server.core.plugin.JavaPlugin;
+import com.hypixel.hytale.server.core.plugin.JavaPluginInit;
+import com.hypixel.hytale.server.core.universe.world.WorldConfig;
+import com.hypixel.hytale.server.core.universe.world.chunk.BlockRotationUtil;
+import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
+import java.util.logging.Level;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+public class BlockSpawnerPlugin
+extends JavaPlugin {
+    @Nonnull
+    private static final HytaleLogger LOGGER = HytaleLogger.forEnclosingClass();
+    private ComponentType<ChunkStore, BlockSpawner> blockSpawnerComponentType;
+    private static BlockSpawnerPlugin INSTANCE;
+
+    public static BlockSpawnerPlugin get() {
+        return INSTANCE;
+    }
+
+    public BlockSpawnerPlugin(@Nonnull JavaPluginInit init) {
+        super(init);
+        INSTANCE = this;
+    }
+
+    protected void setup() {
+        this.getCommandRegistry().registerCommand((AbstractCommand)new BlockSpawnerCommand());
+        AssetRegistry.register((AssetStore)((HytaleAssetStore.Builder)((HytaleAssetStore.Builder)((HytaleAssetStore.Builder)((HytaleAssetStore.Builder)HytaleAssetStore.builder(BlockSpawnerTable.class, (AssetMap)new DefaultAssetMap()).setPath("Item/Block/Spawners")).setCodec(BlockSpawnerTable.CODEC)).setKeyFunction(BlockSpawnerTable::getId)).loadsAfter(new Class[]{Item.class, BlockType.class})).build());
+        this.blockSpawnerComponentType = this.getChunkStoreRegistry().registerComponent(BlockSpawner.class, "BlockSpawner", BlockSpawner.CODEC);
+        this.getChunkStoreRegistry().registerSystem((ISystem)new BlockSpawnerSystem());
+        this.getChunkStoreRegistry().registerSystem((ISystem)new MigrateBlockSpawner());
+        this.getEventRegistry().registerGlobal(PrefabBufferValidator.ValidateBlockEvent.class, BlockSpawnerPlugin::validatePrefabBlock);
+    }
+
+    private static void validatePrefabBlock(@Nonnull PrefabBufferValidator.ValidateBlockEvent validateBlockEvent) {
+        Holder<ChunkStore> holder = validateBlockEvent.holder();
+        if (holder == null) {
+            return;
+        }
+        BlockSpawner blockSpawnerComponent = (BlockSpawner)holder.getComponent(BlockSpawner.getComponentType());
+        if (blockSpawnerComponent == null) {
+            return;
+        }
+        BlockType blockType = (BlockType)BlockType.getAssetMap().getAsset(validateBlockEvent.blockId());
+        if (blockType == null) {
+            return;
+        }
+        if (blockSpawnerComponent.getBlockSpawnerId() == null) {
+            validateBlockEvent.reason().append("\t Block ").append(blockType.getId()).append(" at ").append(validateBlockEvent.x()).append(", ").append(validateBlockEvent.y()).append(", ").append(validateBlockEvent.z()).append(" has no defined block spawner id").append('\n');
+            return;
+        }
+        BlockSpawnerTable blockSpawner = (BlockSpawnerTable)BlockSpawnerTable.getAssetMap().getAsset((Object)blockSpawnerComponent.getBlockSpawnerId());
+        if (blockSpawner == null) {
+            validateBlockEvent.reason().append("\t Block ").append(blockType.getId()).append(" at ").append(validateBlockEvent.x()).append(", ").append(validateBlockEvent.y()).append(", ").append(validateBlockEvent.z()).append(" has an invalid spawner id ").append(blockSpawnerComponent.getBlockSpawnerId()).append('\n');
+        }
+    }
+
+    public ComponentType<ChunkStore, BlockSpawner> getBlockSpawnerComponentType() {
+        return this.blockSpawnerComponentType;
+    }
+
+    private static class BlockSpawnerSystem
+    extends RefSystem<ChunkStore> {
+        @Nonnull
+        private static final ComponentType<ChunkStore, BlockSpawner> COMPONENT_TYPE = BlockSpawner.getComponentType();
+        @Nonnull
+        private static final ComponentType<ChunkStore, BlockModule.BlockStateInfo> BLOCK_INFO_COMPONENT_TYPE = BlockModule.BlockStateInfo.getComponentType();
+        @Nonnull
+        private static final Query<ChunkStore> QUERY = Query.and((Query[])new Query[]{COMPONENT_TYPE, BLOCK_INFO_COMPONENT_TYPE});
+
+        public Query<ChunkStore> getQuery() {
+            return QUERY;
+        }
+
+        public void onEntityAdded(@Nonnull Ref<ChunkStore> ref, @Nonnull AddReason reason, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+            WorldConfig worldConfig = ((ChunkStore)store.getExternalData()).getWorld().getWorldConfig();
+            if (worldConfig.getGameMode() == GameMode.Creative) {
+                return;
+            }
+            BlockSpawner blockSpawnerComponent = (BlockSpawner)commandBuffer.getComponent(ref, COMPONENT_TYPE);
+            assert (blockSpawnerComponent != null);
+            BlockModule.BlockStateInfo blockStateInfoComponent = (BlockModule.BlockStateInfo)commandBuffer.getComponent(ref, BLOCK_INFO_COMPONENT_TYPE);
+            assert (blockStateInfoComponent != null);
+            String blockSpawnerId = blockSpawnerComponent.getBlockSpawnerId();
+            if (blockSpawnerId == null) {
+                return;
+            }
+            BlockSpawnerTable table = (BlockSpawnerTable)BlockSpawnerTable.getAssetMap().getAsset((Object)blockSpawnerId);
+            if (table == null) {
+                LOGGER.at(Level.WARNING).log("Failed to find BlockSpawner Asset by name: %s", (Object)blockSpawnerId);
+                return;
+            }
+            Ref chunkRef = blockStateInfoComponent.getChunkRef();
+            if (!chunkRef.isValid()) {
+                return;
+            }
+            WorldChunk worldChunkComponent = (WorldChunk)commandBuffer.getComponent(chunkRef, WorldChunk.getComponentType());
+            if (worldChunkComponent == null) {
+                return;
+            }
+            int x = ChunkUtil.worldCoordFromLocalCoord((int)worldChunkComponent.getX(), (int)ChunkUtil.xFromBlockInColumn((int)blockStateInfoComponent.getIndex()));
+            int y = ChunkUtil.yFromBlockInColumn((int)blockStateInfoComponent.getIndex());
+            int z = ChunkUtil.worldCoordFromLocalCoord((int)worldChunkComponent.getZ(), (int)ChunkUtil.zFromBlockInColumn((int)blockStateInfoComponent.getIndex()));
+            long seed = worldConfig.getSeed();
+            double randomRnd = HashUtil.random((long)x, (long)y, (long)z, (long)(seed + -1699164769L));
+            BlockSpawnerEntry entry = (BlockSpawnerEntry)table.getEntries().get(randomRnd);
+            if (entry == null) {
+                return;
+            }
+            String blockKey = entry.getBlockName();
+            RotationTuple rotation = switch (entry.getRotationMode()) {
+                default -> throw new MatchException(null, null);
+                case BlockSpawnerEntry.RotationMode.NONE -> RotationTuple.NONE;
+                case BlockSpawnerEntry.RotationMode.RANDOM -> {
+                    String key = entry.getBlockName();
+                    VariantRotation variantRotation = ((BlockType)BlockType.getAssetMap().getAsset((Object)key)).getVariantRotation();
+                    if (variantRotation == VariantRotation.None) {
+                        yield RotationTuple.NONE;
+                    }
+                    int randomHash = (int)HashUtil.rehash((long)x, (long)y, (long)z, (long)(seed + -1699164769L));
+                    Rotation rotationYaw = Rotation.NORMAL[(randomHash & 0xFFFF) % Rotation.NORMAL.length];
+                    yield BlockRotationUtil.getRotated((RotationTuple)RotationTuple.NONE, (Axis)Axis.Y, (Rotation)rotationYaw, (VariantRotation)variantRotation);
+                }
+                case BlockSpawnerEntry.RotationMode.INHERIT -> {
+                    String key = entry.getBlockName();
+                    VariantRotation variantRotation = ((BlockType)BlockType.getAssetMap().getAsset((Object)key)).getVariantRotation();
+                    if (variantRotation == VariantRotation.None) {
+                        yield RotationTuple.NONE;
+                    }
+                    RotationTuple spawnerRotation = RotationTuple.get((int)worldChunkComponent.getRotationIndex(x, y, z));
+                    Rotation spawnerYaw = spawnerRotation.yaw();
+                    yield BlockRotationUtil.getRotated((RotationTuple)RotationTuple.NONE, (Axis)Axis.Y, (Rotation)spawnerYaw, (VariantRotation)variantRotation);
+                }
+            };
+            Holder<ChunkStore> holder = entry.getBlockComponents();
+            commandBuffer.removeEntity(ref, RemoveReason.REMOVE);
+            commandBuffer.run(_store -> {
+                int flags = 4;
+                if (holder != null) {
+                    flags |= 2;
+                }
+                int blockId = BlockType.getAssetMap().getIndex((Object)blockKey);
+                BlockType blockType = (BlockType)BlockType.getAssetMap().getAsset(blockId);
+                worldChunkComponent.setBlock(x, y, z, blockId, blockType, rotation.index(), 0, flags);
+                if (holder != null) {
+                    worldChunkComponent.setState(x, y, z, holder.clone());
+                }
+            });
+        }
+
+        public void onEntityRemove(@Nonnull Ref<ChunkStore> ref, @Nonnull RemoveReason reason, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+        }
+    }
+
+    @Deprecated(forRemoval=true)
+    public static class MigrateBlockSpawner
+    extends BlockModule.MigrationSystem {
+        public void onEntityAdd(@Nonnull Holder<ChunkStore> holder, @Nonnull AddReason reason, @Nonnull Store<ChunkStore> store) {
+            UnknownComponents unknown = (UnknownComponents)holder.getComponent(ChunkStore.REGISTRY.getUnknownComponentType());
+            assert (unknown != null);
+            BlockSpawner blockSpawner = (BlockSpawner)unknown.removeComponent("blockspawner", BlockSpawner.CODEC);
+            if (blockSpawner != null) {
+                holder.putComponent(BlockSpawner.getComponentType(), (Component)blockSpawner);
+            }
+        }
+
+        public void onEntityRemoved(@Nonnull Holder<ChunkStore> holder, @Nonnull RemoveReason reason, @Nonnull Store<ChunkStore> store) {
+        }
+
+        @Nullable
+        public Query<ChunkStore> getQuery() {
+            return ChunkStore.REGISTRY.getUnknownComponentType();
+        }
+    }
+}
+

@@ -1,0 +1,242 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.server.core.modules.entity.teleport;
+
+import com.hypixel.hytale.component.AddReason;
+import com.hypixel.hytale.component.CommandBuffer;
+import com.hypixel.hytale.component.ComponentAccessor;
+import com.hypixel.hytale.component.ComponentType;
+import com.hypixel.hytale.component.Holder;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.RemoveReason;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.component.query.Query;
+import com.hypixel.hytale.component.system.RefChangeSystem;
+import com.hypixel.hytale.math.vector.Location;
+import com.hypixel.hytale.math.vector.Transform;
+import com.hypixel.hytale.math.vector.Vector3d;
+import com.hypixel.hytale.math.vector.Vector3f;
+import com.hypixel.hytale.protocol.ModelTransform;
+import com.hypixel.hytale.protocol.ToClientPacket;
+import com.hypixel.hytale.protocol.packets.player.ClientTeleport;
+import com.hypixel.hytale.server.core.entity.entities.Player;
+import com.hypixel.hytale.server.core.modules.entity.component.CollisionResultComponent;
+import com.hypixel.hytale.server.core.modules.entity.component.HeadRotation;
+import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent;
+import com.hypixel.hytale.server.core.modules.entity.teleport.PendingTeleport;
+import com.hypixel.hytale.server.core.modules.entity.teleport.Teleport;
+import com.hypixel.hytale.server.core.modules.entity.teleport.TeleportRecord;
+import com.hypixel.hytale.server.core.universe.PlayerRef;
+import com.hypixel.hytale.server.core.universe.world.World;
+import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import com.hypixel.hytale.server.core.util.PositionUtil;
+import java.util.concurrent.CompletableFuture;
+import javax.annotation.Nonnull;
+
+public class TeleportSystems {
+
+    public static class PlayerMoveCompleteSystem
+    extends RefChangeSystem<EntityStore, PendingTeleport> {
+        @Nonnull
+        private final ComponentType<EntityStore, PendingTeleport> pendingComponentType = PendingTeleport.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, Player> playerComponentType = Player.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, TransformComponent> transformComponentType = TransformComponent.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, CollisionResultComponent> collisionResultComponentType = CollisionResultComponent.getComponentType();
+        @Nonnull
+        private final Query<EntityStore> query = Query.and((Query[])new Query[]{this.playerComponentType, this.transformComponentType});
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.query;
+        }
+
+        @Nonnull
+        public ComponentType<EntityStore, PendingTeleport> componentType() {
+            return this.pendingComponentType;
+        }
+
+        public void onComponentAdded(@Nonnull Ref<EntityStore> ref, @Nonnull PendingTeleport component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentSet(@Nonnull Ref<EntityStore> ref, PendingTeleport oldComponent, @Nonnull PendingTeleport newComponent, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<EntityStore> ref, @Nonnull PendingTeleport component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            Player playerComponent = (Player)commandBuffer.getComponent(ref, this.playerComponentType);
+            assert (playerComponent != null);
+            TransformComponent transformComponent = (TransformComponent)commandBuffer.getComponent(ref, this.transformComponentType);
+            assert (transformComponent != null);
+            CollisionResultComponent collisionResultComponent = (CollisionResultComponent)commandBuffer.getComponent(ref, this.collisionResultComponentType);
+            if (collisionResultComponent != null) {
+                collisionResultComponent.getCollisionStartPosition().assign(transformComponent.getPosition());
+            }
+            playerComponent.moveTo(ref, component.getPosition().x, component.getPosition().y, component.getPosition().z, (ComponentAccessor<EntityStore>)commandBuffer);
+        }
+    }
+
+    public static class PlayerMoveSystem
+    extends RefChangeSystem<EntityStore, Teleport> {
+        @Nonnull
+        private final ComponentType<EntityStore, Teleport> teleportComponentType = Teleport.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, TransformComponent> transformComponentType = TransformComponent.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, HeadRotation> headRotationComponentType = HeadRotation.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, PlayerRef> playerRefComponentType = PlayerRef.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, Player> playerComponentType = Player.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, PendingTeleport> pendingTeleportComponentType = PendingTeleport.getComponentType();
+        @Nonnull
+        private final Query<EntityStore> query = Query.and((Query[])new Query[]{this.teleportComponentType, this.playerRefComponentType, this.transformComponentType, this.playerComponentType});
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.query;
+        }
+
+        @Nonnull
+        public ComponentType<EntityStore, Teleport> componentType() {
+            return this.teleportComponentType;
+        }
+
+        public void onComponentAdded(@Nonnull Ref<EntityStore> ref, @Nonnull Teleport teleport, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            World targetWorld = teleport.getWorld();
+            if (targetWorld == null || targetWorld.equals(((EntityStore)store.getExternalData()).getWorld())) {
+                this.teleportToPosition(ref, teleport, commandBuffer);
+            } else {
+                this.teleportToWorld(ref, teleport, commandBuffer, targetWorld);
+            }
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<EntityStore> ref, @Nonnull Teleport component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentSet(@Nonnull Ref<EntityStore> ref, Teleport oldComponent, @Nonnull Teleport newComponent, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        private void teleportToWorld(@Nonnull Ref<EntityStore> ref, @Nonnull Teleport teleport, @Nonnull CommandBuffer<EntityStore> commandBuffer, @Nonnull World targetWorld) {
+            PlayerRef playerRefComponent = (PlayerRef)commandBuffer.getComponent(ref, this.playerRefComponentType);
+            assert (playerRefComponent != null);
+            commandBuffer.removeComponent(ref, this.teleportComponentType);
+            TransformComponent transformComponent = (TransformComponent)commandBuffer.getComponent(ref, this.transformComponentType);
+            String originWorldName = ((EntityStore)commandBuffer.getExternalData()).getWorld().getName();
+            Location origin = new Location(originWorldName, transformComponent.getTransform().clone());
+            Location destination = new Location(targetWorld.getName(), teleport.getPosition().clone(), teleport.getRotation().clone());
+            commandBuffer.run(s -> {
+                TeleportRecord teleportRecord = (TeleportRecord)s.ensureAndGetComponent(ref, TeleportRecord.getComponentType());
+                teleportRecord.setLastTeleport(new TeleportRecord.Entry(origin, destination, System.nanoTime()));
+                playerRefComponent.removeFromStore();
+                CompletableFuture<PlayerRef> fut = targetWorld.addPlayer(playerRefComponent, new Transform(teleport.getPosition(), teleport.getRotation()));
+                CompletableFuture<Void> future = teleport.getOnComplete();
+                if (future != null) {
+                    if (fut != null) {
+                        fut.whenComplete((playerRef, throwable) -> {
+                            if (throwable != null) {
+                                future.completeExceptionally((Throwable)throwable);
+                                return;
+                            }
+                            future.complete(null);
+                        });
+                    } else {
+                        future.completeExceptionally(new RuntimeException("Failed to teleport player to world " + targetWorld.getName()));
+                    }
+                }
+            });
+        }
+
+        private void teleportToPosition(@Nonnull Ref<EntityStore> ref, @Nonnull Teleport teleport, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            TransformComponent transformComponent = (TransformComponent)commandBuffer.getComponent(ref, this.transformComponentType);
+            assert (transformComponent != null);
+            PlayerRef playerRefComponent = (PlayerRef)commandBuffer.getComponent(ref, this.playerRefComponentType);
+            assert (playerRefComponent != null);
+            Player playerComponent = (Player)commandBuffer.getComponent(ref, this.playerComponentType);
+            assert (playerComponent != null);
+            PendingTeleport pendingTeleportComponent = (PendingTeleport)commandBuffer.ensureAndGetComponent(ref, this.pendingTeleportComponentType);
+            Vector3d teleportPosition = teleport.getPosition();
+            Vector3f teleportRotation = teleport.getRotation();
+            transformComponent.teleportPosition(teleportPosition);
+            transformComponent.teleportRotation(teleportRotation);
+            HeadRotation headRotationComponent = (HeadRotation)commandBuffer.getComponent(ref, this.headRotationComponentType);
+            if (headRotationComponent != null) {
+                Vector3f teleportHeadRotation = teleport.getHeadRotation();
+                headRotationComponent.teleportRotation(teleportHeadRotation != null ? teleportHeadRotation : teleportRotation);
+            }
+            TeleportRecord teleportHistory = (TeleportRecord)commandBuffer.ensureAndGetComponent(ref, TeleportRecord.getComponentType());
+            World world = ((EntityStore)commandBuffer.getExternalData()).getWorld();
+            Location origin = new Location(world.getName(), teleportPosition.clone(), teleportRotation.clone());
+            Location destination = new Location(world.getName(), teleportPosition.clone(), teleportRotation.clone());
+            teleportHistory.setLastTeleport(new TeleportRecord.Entry(origin, destination, System.nanoTime()));
+            playerComponent.getWindowManager().validateWindows(ref, (ComponentAccessor<EntityStore>)commandBuffer);
+            int id = pendingTeleportComponent.queueTeleport(teleport);
+            ClientTeleport teleportPacket = new ClientTeleport((byte)id, new ModelTransform(PositionUtil.toPositionPacket(transformComponent.getPosition()), PositionUtil.toDirectionPacket(transformComponent.getRotation()), headRotationComponent != null ? PositionUtil.toDirectionPacket(headRotationComponent.getRotation()) : PositionUtil.toDirectionPacket(transformComponent.getRotation())), teleport.isResetVelocity());
+            playerRefComponent.getPacketHandler().write((ToClientPacket)teleportPacket);
+            CompletableFuture<Void> future = teleport.getOnComplete();
+            if (future != null) {
+                future.complete(null);
+            }
+            commandBuffer.removeComponent(ref, this.teleportComponentType);
+        }
+    }
+
+    public static class MoveSystem
+    extends RefChangeSystem<EntityStore, Teleport> {
+        @Nonnull
+        private final ComponentType<EntityStore, Teleport> teleportComponentType = Teleport.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, TransformComponent> transformComponentType = TransformComponent.getComponentType();
+        @Nonnull
+        private final ComponentType<EntityStore, HeadRotation> headRotationComponentType = HeadRotation.getComponentType();
+        @Nonnull
+        private final Query<EntityStore> query = Query.and((Query[])new Query[]{this.teleportComponentType, this.transformComponentType, Query.not(PlayerRef.getComponentType())});
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.query;
+        }
+
+        @Nonnull
+        public ComponentType<EntityStore, Teleport> componentType() {
+            return this.teleportComponentType;
+        }
+
+        public void onComponentAdded(@Nonnull Ref<EntityStore> ref, @Nonnull Teleport teleport, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            TransformComponent transformComponent = (TransformComponent)commandBuffer.getComponent(ref, this.transformComponentType);
+            assert (transformComponent != null);
+            transformComponent.teleportPosition(teleport.getPosition());
+            transformComponent.teleportRotation(teleport.getRotation());
+            HeadRotation headRotationComponent = (HeadRotation)commandBuffer.getComponent(ref, this.headRotationComponentType);
+            if (headRotationComponent != null) {
+                headRotationComponent.teleportRotation(teleport.getRotation());
+            }
+            CompletableFuture<Void> future = teleport.getOnComplete();
+            commandBuffer.removeComponent(ref, this.teleportComponentType);
+            World targetWorld = teleport.getWorld();
+            if (targetWorld != null && !targetWorld.equals(((EntityStore)store.getExternalData()).getWorld())) {
+                commandBuffer.run(s -> {
+                    Holder holder = s.removeEntity(ref, RemoveReason.UNLOAD);
+                    targetWorld.execute(() -> {
+                        targetWorld.getEntityStore().getStore().addEntity(holder, AddReason.LOAD);
+                        if (future != null) {
+                            future.complete(null);
+                        }
+                    });
+                });
+            } else if (future != null) {
+                future.complete(null);
+            }
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<EntityStore> ref, @Nonnull Teleport component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentSet(@Nonnull Ref<EntityStore> ref, Teleport oldComponent, @Nonnull Teleport newComponent, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+    }
+}
+

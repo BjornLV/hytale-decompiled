@@ -1,0 +1,668 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.builtin.buildertools;
+
+import com.hypixel.hytale.builtin.buildertools.BuilderToolsPlugin;
+import com.hypixel.hytale.builtin.buildertools.PrototypePlayerBuilderToolSettings;
+import com.hypixel.hytale.builtin.buildertools.commands.CopyCommand;
+import com.hypixel.hytale.builtin.buildertools.prefabeditor.PrefabEditSession;
+import com.hypixel.hytale.builtin.buildertools.prefabeditor.PrefabEditSessionManager;
+import com.hypixel.hytale.builtin.buildertools.tooloperations.ToolOperation;
+import com.hypixel.hytale.component.Component;
+import com.hypixel.hytale.component.ComponentAccessor;
+import com.hypixel.hytale.component.Holder;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.logger.HytaleLogger;
+import com.hypixel.hytale.math.Axis;
+import com.hypixel.hytale.math.util.MathUtil;
+import com.hypixel.hytale.math.vector.Vector3d;
+import com.hypixel.hytale.math.vector.Vector3f;
+import com.hypixel.hytale.math.vector.Vector3i;
+import com.hypixel.hytale.protocol.BlockPosition;
+import com.hypixel.hytale.protocol.ColorLight;
+import com.hypixel.hytale.protocol.InteractionType;
+import com.hypixel.hytale.protocol.ModelTransform;
+import com.hypixel.hytale.protocol.ToClientPacket;
+import com.hypixel.hytale.protocol.packets.buildertools.BrushOrigin;
+import com.hypixel.hytale.protocol.packets.buildertools.BrushShape;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolAction;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolArgUpdate;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolEntityAction;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolExtrudeAction;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolGeneralAction;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolLineAction;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolOnUseInteraction;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolPasteClipboard;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolRotateClipboard;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSelectionToolAskForClipboard;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSelectionToolReplyWithClipboard;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSelectionTransform;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSelectionUpdate;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSetEntityCollision;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSetEntityLight;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSetEntityPickupEnabled;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSetEntityScale;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSetEntityTransform;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSetNPCDebug;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolSetTransformationModeState;
+import com.hypixel.hytale.protocol.packets.buildertools.BuilderToolStackArea;
+import com.hypixel.hytale.protocol.packets.buildertools.PrefabUnselectPrefab;
+import com.hypixel.hytale.protocol.packets.interface_.BlockChange;
+import com.hypixel.hytale.protocol.packets.interface_.EditorBlocksChange;
+import com.hypixel.hytale.protocol.packets.interface_.FluidChange;
+import com.hypixel.hytale.protocol.packets.player.LoadHotbar;
+import com.hypixel.hytale.protocol.packets.player.SaveHotbar;
+import com.hypixel.hytale.server.core.Message;
+import com.hypixel.hytale.server.core.asset.type.buildertool.config.BrushData;
+import com.hypixel.hytale.server.core.asset.type.buildertool.config.BuilderTool;
+import com.hypixel.hytale.server.core.command.commands.world.entity.EntityCloneCommand;
+import com.hypixel.hytale.server.core.command.commands.world.entity.EntityRemoveCommand;
+import com.hypixel.hytale.server.core.command.system.CommandManager;
+import com.hypixel.hytale.server.core.command.system.CommandSender;
+import com.hypixel.hytale.server.core.entity.UUIDComponent;
+import com.hypixel.hytale.server.core.entity.entities.Player;
+import com.hypixel.hytale.server.core.inventory.ItemStack;
+import com.hypixel.hytale.server.core.io.handlers.IPacketHandler;
+import com.hypixel.hytale.server.core.io.handlers.IWorldPacketHandler;
+import com.hypixel.hytale.server.core.io.handlers.SubPacketHandler;
+import com.hypixel.hytale.server.core.modules.entity.component.DynamicLight;
+import com.hypixel.hytale.server.core.modules.entity.component.EntityScaleComponent;
+import com.hypixel.hytale.server.core.modules.entity.component.HeadRotation;
+import com.hypixel.hytale.server.core.modules.entity.component.Interactable;
+import com.hypixel.hytale.server.core.modules.entity.component.NPCMarkerComponent;
+import com.hypixel.hytale.server.core.modules.entity.component.PersistentDynamicLight;
+import com.hypixel.hytale.server.core.modules.entity.component.PropComponent;
+import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent;
+import com.hypixel.hytale.server.core.modules.entity.hitboxcollision.HitboxCollision;
+import com.hypixel.hytale.server.core.modules.entity.hitboxcollision.HitboxCollisionConfig;
+import com.hypixel.hytale.server.core.modules.entity.item.PreventPickup;
+import com.hypixel.hytale.server.core.modules.interaction.Interactions;
+import com.hypixel.hytale.server.core.permissions.PermissionsModule;
+import com.hypixel.hytale.server.core.prefab.selection.mask.BlockPattern;
+import com.hypixel.hytale.server.core.prefab.selection.standard.BlockSelection;
+import com.hypixel.hytale.server.core.universe.PlayerRef;
+import com.hypixel.hytale.server.core.universe.world.World;
+import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.logging.Level;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import org.joml.Quaterniond;
+
+public class BuilderToolsPacketHandler
+implements SubPacketHandler {
+    @Nonnull
+    private static final HytaleLogger LOGGER = HytaleLogger.forEnclosingClass();
+    @Nonnull
+    private static final String BUILDER_TOOL_ID_EXTRUDE = "Extrude";
+    @Nonnull
+    private static final String BUILDER_TOOL_ID_SELECTION = "Selection";
+    @Nonnull
+    private static final String BUILDER_TOOL_ID_LINE = "Line";
+    @Nonnull
+    private static final Message MESSAGE_BUILDER_TOOLS_USAGE_DENIED = Message.translation((String)"server.builderTools.usageDenied");
+    @Nonnull
+    private final IPacketHandler packetHandler;
+
+    public BuilderToolsPacketHandler(@Nonnull IPacketHandler packetHandler) {
+        this.packetHandler = packetHandler;
+    }
+
+    private static boolean hasPermission(@Nonnull PlayerRef playerRef) {
+        return BuilderToolsPacketHandler.hasPermission(playerRef, null);
+    }
+
+    private static boolean hasPermission(@Nonnull PlayerRef playerRef, @Nullable String additionalPermission) {
+        boolean hasAdditionalPerm;
+        UUID playerUuid = playerRef.getUuid();
+        PermissionsModule permissionsModule = PermissionsModule.get();
+        boolean hasBuilderToolsEditor = permissionsModule.hasPermission(playerUuid, "hytale.editor.builderTools");
+        boolean bl = hasAdditionalPerm = additionalPermission != null && permissionsModule.hasPermission(playerUuid, additionalPermission);
+        if (!hasBuilderToolsEditor && !hasAdditionalPerm) {
+            playerRef.sendMessage(MESSAGE_BUILDER_TOOLS_USAGE_DENIED);
+            return false;
+        }
+        return true;
+    }
+
+    public void registerHandlers() {
+        if (BuilderToolsPlugin.get().isDisabled()) {
+            this.packetHandler.registerNoOpHandlers(new int[]{400, 401, 412, 409, 403, 406, 407, 413, 414, 417});
+            return;
+        }
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)106, this::handleLoadHotbar, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)107, this::handleSaveHotbar, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)401, this::handleBuilderToolEntityAction, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)402, this::handleBuilderToolSetEntityTransform, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)420, this::handleBuilderToolSetEntityScale, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)408, this::handleBuilderToolSetTransformationModeState, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)417, this::handlePrefabUnselectPrefab, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)421, this::handleBuilderToolSetEntityPickupEnabled, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)422, this::handleBuilderToolSetEntityLight, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)423, this::handleBuilderToolSetNPCDebug, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)425, this::handleBuilderToolSetEntityCollision, BuilderToolsPacketHandler::hasPermission);
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)400, this::handleBuilderToolArgUpdate, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.brush.config"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)409, this::handleBuilderToolSelectionUpdate, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.selection.use"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)403, this::handleBuilderToolExtrudeAction, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.selection.modify"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)406, this::handleBuilderToolRotateClipboard, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.selection.clipboard"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)407, this::handleBuilderToolPasteClipboard, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.selection.clipboard"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)413, this::handleBuilderToolOnUseInteraction, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.brush.use"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)410, this::handleBuilderToolSelectionToolAskForClipboard, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.selection.clipboard"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)414, this::handleBuilderToolLineAction, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.brush.use"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)405, this::handleBuilderToolSelectionTransform, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.selection.clipboard"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)404, this::handleBuilderToolStackArea, p -> BuilderToolsPacketHandler.hasPermission(p, "hytale.editor.selection.clipboard"));
+        IWorldPacketHandler.registerHandler((IPacketHandler)this.packetHandler, (int)412, this::handleBuilderToolGeneralAction);
+    }
+
+    public void handleBuilderToolSetTransformationModeState(@Nonnull BuilderToolSetTransformationModeState packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        ToolOperation.getOrCreatePrototypeSettings(playerRef.getUuid()).setInSelectionTransformationMode(packet.enabled);
+    }
+
+    public void handleBuilderToolArgUpdate(@Nonnull BuilderToolArgUpdate packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        BuilderToolsPlugin.get().onToolArgUpdate(playerRef, playerComponent, packet);
+    }
+
+    public void handleLoadHotbar(@Nonnull LoadHotbar packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        playerComponent.getHotbarManager().loadHotbar(ref, (short)packet.inventoryRow, store);
+    }
+
+    public void handleSaveHotbar(@Nonnull SaveHotbar packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        playerComponent.getHotbarManager().saveHotbar(ref, (short)packet.inventoryRow, store);
+    }
+
+    public void handleBuilderToolEntityAction(@Nonnull BuilderToolEntityAction packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        int targetId = packet.entityId;
+        Ref targetRef = world.getEntityStore().getRefFromNetworkId(targetId);
+        if (targetRef == null || !targetRef.isValid()) {
+            playerComponent.sendMessage(Message.translation((String)"server.general.entityNotFound").param("id", targetId));
+            return;
+        }
+        Player targetPlayerComponent = (Player)store.getComponent(targetRef, Player.getComponentType());
+        if (targetPlayerComponent != null) {
+            playerComponent.sendMessage(Message.translation((String)"server.builderTools.entityTool.cannotTargetPlayer"));
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        switch (packet.action) {
+            case Freeze: {
+                UUIDComponent uuidComponent = (UUIDComponent)store.getComponent(targetRef, UUIDComponent.getComponentType());
+                if (uuidComponent == null) break;
+                CommandManager.get().handleCommand((CommandSender)playerComponent, "npc freeze --toggle --entity " + String.valueOf(uuidComponent.getUuid()));
+                break;
+            }
+            case Clone: {
+                world.execute(() -> EntityCloneCommand.cloneEntity((CommandSender)playerComponent, (Ref)targetRef, (Store)store));
+                break;
+            }
+            case Remove: {
+                world.execute(() -> EntityRemoveCommand.removeEntity((Ref)ref, (Ref)targetRef, (ComponentAccessor)store));
+            }
+        }
+    }
+
+    public void handleBuilderToolGeneralAction(@Nonnull BuilderToolGeneralAction packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        switch (packet.action) {
+            case HistoryUndo: {
+                if (!BuilderToolsPacketHandler.hasPermission(playerRef, "hytale.editor.history")) {
+                    return;
+                }
+                BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> s.undo((Ref<EntityStore>)r, 1, (ComponentAccessor<EntityStore>)componentAccessor));
+                break;
+            }
+            case HistoryRedo: {
+                if (!BuilderToolsPacketHandler.hasPermission(playerRef, "hytale.editor.history")) {
+                    return;
+                }
+                BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> s.redo((Ref<EntityStore>)r, 1, (ComponentAccessor<EntityStore>)componentAccessor));
+                break;
+            }
+            case SelectionCopy: {
+                if (!BuilderToolsPacketHandler.hasPermission(playerRef, "hytale.editor.selection.clipboard")) {
+                    return;
+                }
+                CopyCommand.copySelection(ref, store);
+                break;
+            }
+            case SelectionPosition1: 
+            case SelectionPosition2: {
+                if (!BuilderToolsPacketHandler.hasPermission(playerRef, "hytale.editor.selection.use")) {
+                    return;
+                }
+                TransformComponent transformComponent = (TransformComponent)store.getComponent(ref, TransformComponent.getComponentType());
+                if (transformComponent == null) {
+                    return;
+                }
+                BuilderToolsPlugin.BuilderState builderState = BuilderToolsPlugin.getState(playerComponent, playerRef);
+                Vector3d position = transformComponent.getPosition();
+                Vector3i intTriple = new Vector3i(MathUtil.floor((double)position.getX()), MathUtil.floor((double)position.getY()), MathUtil.floor((double)position.getZ()));
+                BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> {
+                    if (packet.action == BuilderToolAction.SelectionPosition1) {
+                        builderState.pos1(intTriple, (ComponentAccessor<EntityStore>)componentAccessor);
+                    } else {
+                        builderState.pos2(intTriple, (ComponentAccessor<EntityStore>)componentAccessor);
+                    }
+                });
+                break;
+            }
+            case ActivateToolMode: {
+                if (!BuilderToolsPacketHandler.hasPermission(playerRef, "hytale.editor.builderTools")) {
+                    return;
+                }
+                playerComponent.getInventory().setUsingToolsItem(true);
+                break;
+            }
+            case DeactivateToolMode: {
+                if (!BuilderToolsPacketHandler.hasPermission(playerRef, "hytale.editor.builderTools")) {
+                    return;
+                }
+                playerComponent.getInventory().setUsingToolsItem(false);
+            }
+        }
+    }
+
+    public void handleBuilderToolSelectionUpdate(@Nonnull BuilderToolSelectionUpdate packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> s.update(packet.xMin, packet.yMin, packet.zMin, packet.xMax, packet.yMax, packet.zMax));
+    }
+
+    public void handleBuilderToolSelectionToolAskForClipboard(@Nonnull BuilderToolSelectionToolAskForClipboard packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        PrototypePlayerBuilderToolSettings prototypeSettings = ToolOperation.getOrCreatePrototypeSettings(playerRef.getUuid());
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> {
+            BlockSelection selection = s.getSelection();
+            if (selection != null) {
+                EditorBlocksChange editorPacket = selection.toPacket();
+                BlockChange[] blocksChange = editorPacket.blocksChange;
+                prototypeSettings.setBlockChangesForPlaySelectionToolPasteMode(blocksChange);
+                ArrayList fluidChanges = new ArrayList();
+                int anchorX = selection.getAnchorX();
+                int anchorY = selection.getAnchorY();
+                int anchorZ = selection.getAnchorZ();
+                selection.forEachFluid((x, y, z, fluidId, fluidLevel) -> fluidChanges.add(new PrototypePlayerBuilderToolSettings.FluidChange(x - anchorX, y - anchorY, z - anchorZ, fluidId, fluidLevel)));
+                PrototypePlayerBuilderToolSettings.FluidChange[] fluidChangesArray = (PrototypePlayerBuilderToolSettings.FluidChange[])fluidChanges.toArray(PrototypePlayerBuilderToolSettings.FluidChange[]::new);
+                prototypeSettings.setFluidChangesForPlaySelectionToolPasteMode(fluidChangesArray);
+                ArrayList entityChanges = new ArrayList();
+                int selectionX = selection.getX();
+                int selectionY = selection.getY();
+                int selectionZ = selection.getZ();
+                selection.forEachEntity(holder -> {
+                    TransformComponent transform = (TransformComponent)holder.getComponent(TransformComponent.getComponentType());
+                    if (transform != null && transform.getPosition() != null) {
+                        Vector3d pos = transform.getPosition();
+                        entityChanges.add(new PrototypePlayerBuilderToolSettings.EntityChange(pos.getX() + (double)selectionX, pos.getY() + (double)selectionY, pos.getZ() + (double)selectionZ, (Holder<EntityStore>)holder.clone()));
+                    }
+                });
+                prototypeSettings.setEntityChangesForPlaySelectionToolPasteMode((PrototypePlayerBuilderToolSettings.EntityChange[])entityChanges.toArray(PrototypePlayerBuilderToolSettings.EntityChange[]::new));
+                FluidChange[] packetFluids = new FluidChange[fluidChangesArray.length];
+                for (int i = 0; i < fluidChangesArray.length; ++i) {
+                    PrototypePlayerBuilderToolSettings.FluidChange fc = fluidChangesArray[i];
+                    packetFluids[i] = new FluidChange(fc.x(), fc.y(), fc.z(), fc.fluidId(), fc.fluidLevel());
+                }
+                playerRef.getPacketHandler().write((ToClientPacket)new BuilderToolSelectionToolReplyWithClipboard(blocksChange, packetFluids));
+            }
+        });
+    }
+
+    private void handleBuilderToolSelectionTransform(@Nonnull BuilderToolSelectionTransform packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        BuilderTool.ArgData args;
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        boolean keepEmptyBlocks = true;
+        BuilderTool builderTool = BuilderTool.getActiveBuilderTool((Player)playerComponent);
+        if (builderTool != null && builderTool.getId().equals(BUILDER_TOOL_ID_SELECTION) && (args = builderTool.getItemArgData(playerComponent.getInventory().getItemInHand())) != null && args.tool() != null) {
+            keepEmptyBlocks = args.tool().getOrDefault("KeepEmptyBlocks", true);
+        }
+        boolean finalKeepEmptyBlocks = keepEmptyBlocks;
+        Quaterniond rotation = new Quaterniond((double)packet.rotation.x, (double)packet.rotation.y, (double)packet.rotation.z, (double)packet.rotation.w);
+        Vector3i translationOffset = new Vector3i(packet.translationOffset.x, packet.translationOffset.y, packet.translationOffset.z);
+        Vector3i initialSelectionMin = new Vector3i(packet.initialSelectionMin.x, packet.initialSelectionMin.y, packet.initialSelectionMin.z);
+        Vector3i initialSelectionMax = new Vector3i(packet.initialSelectionMax.x, packet.initialSelectionMax.y, packet.initialSelectionMax.z);
+        Vector3f rotationOrigin = new Vector3f(packet.initialRotationOrigin.x, packet.initialRotationOrigin.y, packet.initialRotationOrigin.z);
+        PrototypePlayerBuilderToolSettings prototypeSettings = ToolOperation.getOrCreatePrototypeSettings(playerRef.getUuid());
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> {
+            boolean large;
+            int blockCount = s.getSelection().getSelectionVolume();
+            boolean bl = large = blockCount > 20000;
+            if (large) {
+                playerComponent.sendMessage(Message.translation((String)"server.builderTools.selection.large.warning"));
+            }
+            if (prototypeSettings.getBlockChangesForPlaySelectionToolPasteMode() == null) {
+                HashSet<Ref<EntityStore>> skipSet;
+                s.select(initialSelectionMin, initialSelectionMax, "server.builderTools.selectReasons.selectionTranslatePacket", (ComponentAccessor<EntityStore>)componentAccessor);
+                List<Ref<EntityStore>> lastTransformRefs = prototypeSettings.getLastTransformEntityRefs();
+                HashSet<Ref<EntityStore>> hashSet = skipSet = lastTransformRefs != null ? new HashSet<Ref<EntityStore>>(lastTransformRefs) : null;
+                if (packet.cutOriginal) {
+                    s.copyOrCut((Ref<EntityStore>)r, initialSelectionMin.x, initialSelectionMin.y, initialSelectionMin.z, initialSelectionMax.x, initialSelectionMax.y, initialSelectionMax.z, 154, null, skipSet, (ComponentAccessor<EntityStore>)store);
+                } else {
+                    s.copyOrCut((Ref<EntityStore>)r, initialSelectionMin.x, initialSelectionMin.y, initialSelectionMin.z, initialSelectionMax.x, initialSelectionMax.y, initialSelectionMax.z, 152, (ComponentAccessor<EntityStore>)store);
+                }
+                BlockSelection selection = s.getSelection();
+                BlockChange[] blocksChange = selection.toPacket().blocksChange;
+                prototypeSettings.setBlockChangesForPlaySelectionToolPasteMode(blocksChange);
+                ArrayList fluidChanges = new ArrayList();
+                int anchorX = selection.getAnchorX();
+                int anchorY = selection.getAnchorY();
+                int anchorZ = selection.getAnchorZ();
+                selection.forEachFluid((x, y, z, fluidId, fluidLevel) -> fluidChanges.add(new PrototypePlayerBuilderToolSettings.FluidChange(x - anchorX, y - anchorY, z - anchorZ, fluidId, fluidLevel)));
+                prototypeSettings.setFluidChangesForPlaySelectionToolPasteMode((PrototypePlayerBuilderToolSettings.FluidChange[])fluidChanges.toArray(PrototypePlayerBuilderToolSettings.FluidChange[]::new));
+                ArrayList entityChanges = new ArrayList();
+                int selectionX = selection.getX();
+                int selectionY = selection.getY();
+                int selectionZ = selection.getZ();
+                selection.forEachEntity(holder -> {
+                    TransformComponent transform = (TransformComponent)holder.getComponent(TransformComponent.getComponentType());
+                    if (transform != null && transform.getPosition() != null) {
+                        Vector3d pos = transform.getPosition();
+                        entityChanges.add(new PrototypePlayerBuilderToolSettings.EntityChange(pos.getX() + (double)selectionX, pos.getY() + (double)selectionY, pos.getZ() + (double)selectionZ, (Holder<EntityStore>)holder.clone()));
+                    }
+                });
+                prototypeSettings.setEntityChangesForPlaySelectionToolPasteMode((PrototypePlayerBuilderToolSettings.EntityChange[])entityChanges.toArray(PrototypePlayerBuilderToolSettings.EntityChange[]::new));
+                prototypeSettings.setBlockChangeOffsetOrigin(new Vector3i(selection.getX(), selection.getY(), selection.getZ()));
+            }
+            Vector3i blockChangeOffsetOrigin = prototypeSettings.getBlockChangeOffsetOrigin();
+            if (packet.initialPastePointForClipboardPaste != null) {
+                blockChangeOffsetOrigin = new Vector3i(packet.initialPastePointForClipboardPaste.x, packet.initialPastePointForClipboardPaste.y, packet.initialPastePointForClipboardPaste.z);
+            }
+            if (blockChangeOffsetOrigin == null) {
+                playerComponent.sendMessage(Message.translation((String)"server.builderTools.selection.noBlockChangeOffsetOrigin"));
+                return;
+            }
+            s.transformThenPasteClipboard(prototypeSettings.getBlockChangesForPlaySelectionToolPasteMode(), prototypeSettings.getFluidChangesForPlaySelectionToolPasteMode(), prototypeSettings.getEntityChangesForPlaySelectionToolPasteMode(), rotation, translationOffset, rotationOrigin, blockChangeOffsetOrigin, finalKeepEmptyBlocks, prototypeSettings, (ComponentAccessor<EntityStore>)componentAccessor);
+            s.select(initialSelectionMin, initialSelectionMax, "server.builderTools.selectReasons.selectionTranslatePacket", (ComponentAccessor<EntityStore>)componentAccessor);
+            s.transformSelectionPoints(rotation, translationOffset, rotationOrigin);
+            if (large) {
+                playerComponent.sendMessage(Message.translation((String)"server.builderTools.selection.large.complete"));
+            }
+            if (packet.isExitingTransformMode) {
+                prototypeSettings.setInSelectionTransformationMode(false);
+            }
+        });
+    }
+
+    public void handleBuilderToolExtrudeAction(@Nonnull BuilderToolExtrudeAction packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        BuilderTool builderTool = BuilderTool.getActiveBuilderTool((Player)playerComponent);
+        if (builderTool == null || !builderTool.getId().equals(BUILDER_TOOL_ID_EXTRUDE)) {
+            return;
+        }
+        ItemStack activeItemStack = playerComponent.getInventory().getItemInHand();
+        BuilderTool.ArgData args = builderTool.getItemArgData(activeItemStack);
+        int extrudeDepth = (Integer)args.tool().get("ExtrudeDepth");
+        int extrudeRadius = (Integer)args.tool().get("ExtrudeRadius");
+        int blockId = ((BlockPattern)args.tool().get("ExtrudeMaterial")).firstBlock();
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> s.extendFace(packet.x, packet.y, packet.z, packet.xNormal, packet.yNormal, packet.zNormal, extrudeDepth, extrudeRadius, blockId, null, null, (ComponentAccessor<EntityStore>)componentAccessor));
+    }
+
+    public void handleBuilderToolStackArea(@Nonnull BuilderToolStackArea packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> {
+            s.select(this.fromBlockPosition(packet.selectionMin), this.fromBlockPosition(packet.selectionMax), "server.builderTools.selectReasons.extrude", (ComponentAccessor<EntityStore>)componentAccessor);
+            s.stack((Ref<EntityStore>)r, new Vector3i(packet.xNormal, packet.yNormal, packet.zNormal), packet.numStacks, true, 0, (ComponentAccessor<EntityStore>)componentAccessor);
+        });
+    }
+
+    @Nonnull
+    public Vector3i fromBlockPosition(@Nonnull BlockPosition position) {
+        return new Vector3i(position.x, position.y, position.z);
+    }
+
+    public void handleBuilderToolRotateClipboard(@Nonnull BuilderToolRotateClipboard packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        Axis axis = packet.axis == com.hypixel.hytale.protocol.packets.buildertools.Axis.X ? Axis.X : (packet.axis == com.hypixel.hytale.protocol.packets.buildertools.Axis.Y ? Axis.Y : Axis.Z);
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> s.rotate((Ref<EntityStore>)r, axis, packet.angle, (ComponentAccessor<EntityStore>)componentAccessor));
+    }
+
+    public void handleBuilderToolPasteClipboard(@Nonnull BuilderToolPasteClipboard packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> s.paste((Ref<EntityStore>)r, packet.x, packet.y, packet.z, (ComponentAccessor<EntityStore>)componentAccessor));
+    }
+
+    public void handleBuilderToolLineAction(@Nonnull BuilderToolLineAction packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        BuilderTool builderTool = BuilderTool.getActiveBuilderTool((Player)playerComponent);
+        if (builderTool == null || !builderTool.getId().equals(BUILDER_TOOL_ID_LINE)) {
+            return;
+        }
+        BuilderTool.ArgData args = builderTool.getItemArgData(playerComponent.getInventory().getItemInHand());
+        BrushData.Values brushData = args.brush();
+        Map tool = args.tool();
+        if (tool == null) {
+            return;
+        }
+        int lineWidth = (Integer)tool.get("bLineWidth");
+        int lineHeight = (Integer)tool.get("cLineHeight");
+        BrushShape lineShape = BrushShape.valueOf((String)((String)tool.get("dLineShape")));
+        BrushOrigin lineOrigin = BrushOrigin.valueOf((String)((String)tool.get("eLineOrigin")));
+        int lineWallThickness = (Integer)tool.get("fLineWallThickness");
+        int lineSpacing = (Integer)tool.get("gLineSpacing");
+        int lineDensity = (Integer)tool.get("hLineDensity");
+        BlockPattern lineMaterial = (BlockPattern)tool.get("aLineMaterial");
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> s.editLine(packet.xStart, packet.yStart, packet.zStart, packet.xEnd, packet.yEnd, packet.zEnd, lineMaterial, lineWidth, lineHeight, lineWallThickness, lineShape, lineOrigin, lineSpacing, lineDensity, ToolOperation.combineMasks(brushData, s.getGlobalMask()), (ComponentAccessor<EntityStore>)componentAccessor));
+    }
+
+    public void handleBuilderToolOnUseInteraction(@Nonnull BuilderToolOnUseInteraction packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        BuilderToolsPlugin.addToQueue(playerComponent, playerRef, (r, s, componentAccessor) -> s.edit(ref, packet, (ComponentAccessor<EntityStore>)componentAccessor));
+    }
+
+    public void handleBuilderToolSetEntityTransform(@Nonnull BuilderToolSetEntityTransform packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Ref targetRef = world.getEntityStore().getRefFromNetworkId(packet.entityId);
+        if (targetRef == null || !targetRef.isValid()) {
+            return;
+        }
+        TransformComponent transformComponent = (TransformComponent)store.getComponent(targetRef, TransformComponent.getComponentType());
+        if (transformComponent == null) {
+            return;
+        }
+        HeadRotation headRotation = (HeadRotation)store.getComponent(targetRef, HeadRotation.getComponentType());
+        ModelTransform modelTransform = packet.modelTransform;
+        if (modelTransform != null) {
+            boolean hasBodyOrientation;
+            boolean hasPosition = modelTransform.position != null;
+            boolean hasLookOrientation = modelTransform.lookOrientation != null;
+            boolean bl = hasBodyOrientation = modelTransform.bodyOrientation != null;
+            if (hasPosition) {
+                transformComponent.getPosition().assign(modelTransform.position.x, modelTransform.position.y, modelTransform.position.z);
+            }
+            if (hasLookOrientation && headRotation != null) {
+                headRotation.getRotation().assign(modelTransform.lookOrientation.pitch, modelTransform.lookOrientation.yaw, modelTransform.lookOrientation.roll);
+            }
+            if (hasBodyOrientation) {
+                transformComponent.getRotation().assign(modelTransform.bodyOrientation.pitch, modelTransform.bodyOrientation.yaw, modelTransform.bodyOrientation.roll);
+            }
+            if (hasPosition || hasLookOrientation || hasBodyOrientation) {
+                transformComponent.markChunkDirty(store);
+            }
+        }
+    }
+
+    public void handlePrefabUnselectPrefab(@Nonnull PrefabUnselectPrefab packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        LOGGER.at(Level.INFO).log("%s: %s", (Object)this.packetHandler.getIdentifier(), (Object)packet);
+        PrefabEditSessionManager prefabEditSessionManager = BuilderToolsPlugin.get().getPrefabEditSessionManager();
+        PrefabEditSession prefabEditSession = prefabEditSessionManager.getPrefabEditSession(playerRef.getUuid());
+        if (prefabEditSession == null) {
+            playerComponent.sendMessage(Message.translation((String)"server.commands.editprefab.notInEditSession"));
+            return;
+        }
+        if (prefabEditSession.clearSelectedPrefab(ref, (ComponentAccessor<EntityStore>)store)) {
+            playerComponent.sendMessage(Message.translation((String)"server.commands.editprefab.unselected"));
+        } else {
+            playerComponent.sendMessage(Message.translation((String)"server.commands.editprefab.noPrefabSelected"));
+        }
+    }
+
+    public void handleBuilderToolSetEntityScale(@Nonnull BuilderToolSetEntityScale packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Ref targetRef = world.getEntityStore().getRefFromNetworkId(packet.entityId);
+        if (targetRef == null || !targetRef.isValid()) {
+            return;
+        }
+        PropComponent propComponent = (PropComponent)store.getComponent(targetRef, PropComponent.getComponentType());
+        if (propComponent == null) {
+            return;
+        }
+        EntityScaleComponent scaleComponent = (EntityScaleComponent)store.getComponent(targetRef, EntityScaleComponent.getComponentType());
+        if (scaleComponent == null) {
+            scaleComponent = new EntityScaleComponent(packet.scale);
+            store.addComponent(targetRef, EntityScaleComponent.getComponentType(), (Component)scaleComponent);
+        } else {
+            scaleComponent.setScale(packet.scale);
+        }
+    }
+
+    public void handleBuilderToolSetEntityPickupEnabled(@Nonnull BuilderToolSetEntityPickupEnabled packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Ref targetRef = world.getEntityStore().getRefFromNetworkId(packet.entityId);
+        if (targetRef == null || !targetRef.isValid()) {
+            return;
+        }
+        PropComponent propComponent = (PropComponent)store.getComponent(targetRef, PropComponent.getComponentType());
+        if (propComponent == null) {
+            return;
+        }
+        if (packet.enabled) {
+            Interactions interactionsComponent;
+            store.ensureComponent(targetRef, Interactable.getComponentType());
+            if (store.getComponent(targetRef, PreventPickup.getComponentType()) != null) {
+                store.removeComponent(targetRef, PreventPickup.getComponentType());
+            }
+            if ((interactionsComponent = (Interactions)store.getComponent(targetRef, Interactions.getComponentType())) == null) {
+                interactionsComponent = new Interactions();
+                store.addComponent(targetRef, Interactions.getComponentType(), (Component)interactionsComponent);
+            }
+            interactionsComponent.setInteractionId(InteractionType.Use, "*PickupItem");
+            interactionsComponent.setInteractionHint("server.interactionHints.pickup");
+        } else {
+            if (store.getComponent(targetRef, Interactable.getComponentType()) != null) {
+                store.removeComponent(targetRef, Interactable.getComponentType());
+            }
+            if (store.getComponent(targetRef, Interactions.getComponentType()) != null) {
+                store.removeComponent(targetRef, Interactions.getComponentType());
+            }
+            store.ensureComponent(targetRef, PreventPickup.getComponentType());
+        }
+    }
+
+    public void handleBuilderToolSetEntityLight(@Nonnull BuilderToolSetEntityLight packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Ref targetRef = world.getEntityStore().getRefFromNetworkId(packet.entityId);
+        if (targetRef == null || !targetRef.isValid()) {
+            return;
+        }
+        if (packet.light == null) {
+            store.removeComponent(targetRef, DynamicLight.getComponentType());
+            store.removeComponent(targetRef, PersistentDynamicLight.getComponentType());
+        } else {
+            ColorLight colorLight = new ColorLight(packet.light.radius, packet.light.red, packet.light.green, packet.light.blue);
+            store.putComponent(targetRef, DynamicLight.getComponentType(), (Component)new DynamicLight(colorLight));
+            store.putComponent(targetRef, PersistentDynamicLight.getComponentType(), (Component)new PersistentDynamicLight(colorLight));
+        }
+    }
+
+    public void handleBuilderToolSetNPCDebug(@Nonnull BuilderToolSetNPCDebug packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Player playerComponent = (Player)store.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        Ref targetRef = world.getEntityStore().getRefFromNetworkId(packet.entityId);
+        if (targetRef == null || !targetRef.isValid()) {
+            return;
+        }
+        NPCMarkerComponent npcMarkerComponent = (NPCMarkerComponent)store.getComponent(targetRef, NPCMarkerComponent.getComponentType());
+        if (npcMarkerComponent == null) {
+            return;
+        }
+        UUIDComponent uuidComponent = (UUIDComponent)store.getComponent(targetRef, UUIDComponent.getComponentType());
+        if (uuidComponent == null) {
+            return;
+        }
+        UUID uuid = uuidComponent.getUuid();
+        String command = packet.enabled ? "npc debug set display --entity " + String.valueOf(uuid) : "npc debug clear --entity " + String.valueOf(uuid);
+        CommandManager.get().handleCommand((CommandSender)playerComponent, command);
+    }
+
+    public void handleBuilderToolSetEntityCollision(@Nonnull BuilderToolSetEntityCollision packet, @Nonnull PlayerRef playerRef, @Nonnull Ref<EntityStore> ref, @Nonnull World world, @Nonnull Store<EntityStore> store) {
+        Ref targetRef = world.getEntityStore().getRefFromNetworkId(packet.entityId);
+        if (targetRef == null || !targetRef.isValid()) {
+            return;
+        }
+        PropComponent propComponent = (PropComponent)store.getComponent(targetRef, PropComponent.getComponentType());
+        NPCMarkerComponent npcMarkerComponent = (NPCMarkerComponent)store.getComponent(targetRef, NPCMarkerComponent.getComponentType());
+        if (propComponent == null && npcMarkerComponent == null) {
+            return;
+        }
+        if (packet.collisionType == null || packet.collisionType.isEmpty()) {
+            store.removeComponent(targetRef, HitboxCollision.getComponentType());
+        } else {
+            HitboxCollisionConfig hitboxCollisionConfig = (HitboxCollisionConfig)HitboxCollisionConfig.getAssetMap().getAsset((Object)packet.collisionType);
+            if (hitboxCollisionConfig != null) {
+                store.putComponent(targetRef, HitboxCollision.getComponentType(), (Component)new HitboxCollision(hitboxCollisionConfig));
+            }
+        }
+    }
+}
+

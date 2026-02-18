@@ -1,0 +1,43 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.server.worldgen.loader.climate;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.hypixel.hytale.procedurallib.json.JsonLoader;
+import com.hypixel.hytale.procedurallib.json.SeedResource;
+import com.hypixel.hytale.procedurallib.json.SeedString;
+import com.hypixel.hytale.server.worldgen.climate.UniqueClimateGenerator;
+import com.hypixel.hytale.server.worldgen.loader.climate.UniqueClimateJsonLoader;
+import java.nio.file.Path;
+import javax.annotation.Nonnull;
+
+public class UniqueClimateGeneratorJsonLoader<K extends SeedResource>
+extends JsonLoader<K, UniqueClimateGenerator> {
+    @Nonnull
+    private final JsonArray array;
+
+    public UniqueClimateGeneratorJsonLoader(SeedString<K> seed, Path dataFolder, @Nonnull JsonArray json) {
+        super(seed, dataFolder, (JsonElement)json);
+        this.array = json;
+    }
+
+    @Override
+    @Nonnull
+    public UniqueClimateGenerator load() {
+        if (this.array.isEmpty()) {
+            return UniqueClimateGenerator.EMPTY;
+        }
+        return new UniqueClimateGenerator(this.loadEntries());
+    }
+
+    protected UniqueClimateGenerator.Entry[] loadEntries() {
+        UniqueClimateGenerator.Entry[] entries = new UniqueClimateGenerator.Entry[this.array.size()];
+        for (int i = 0; i < this.array.size(); ++i) {
+            entries[i] = new UniqueClimateJsonLoader(this.seed, this.dataFolder, this.array.get(i)).load();
+        }
+        return entries;
+    }
+}
+

@@ -1,0 +1,153 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.builtin.beds.interactions;
+
+import com.hypixel.hytale.builtin.beds.respawn.OverrideNearbyRespawnPointPage;
+import com.hypixel.hytale.builtin.beds.respawn.SelectOverrideRespawnPointPage;
+import com.hypixel.hytale.builtin.beds.respawn.SetNameRespawnPointPage;
+import com.hypixel.hytale.builtin.beds.sleep.components.PlayerSleep;
+import com.hypixel.hytale.builtin.beds.sleep.components.PlayerSomnolence;
+import com.hypixel.hytale.builtin.beds.sleep.systems.player.SleepNotificationSystem;
+import com.hypixel.hytale.builtin.mounts.BlockMountAPI;
+import com.hypixel.hytale.codec.builder.BuilderCodec;
+import com.hypixel.hytale.component.AddReason;
+import com.hypixel.hytale.component.CommandBuffer;
+import com.hypixel.hytale.component.Component;
+import com.hypixel.hytale.component.Holder;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.math.util.ChunkUtil;
+import com.hypixel.hytale.math.vector.Vector3f;
+import com.hypixel.hytale.math.vector.Vector3i;
+import com.hypixel.hytale.protocol.BlockPosition;
+import com.hypixel.hytale.protocol.InteractionType;
+import com.hypixel.hytale.server.core.Message;
+import com.hypixel.hytale.server.core.asset.type.gameplay.RespawnConfig;
+import com.hypixel.hytale.server.core.entity.InteractionContext;
+import com.hypixel.hytale.server.core.entity.UUIDComponent;
+import com.hypixel.hytale.server.core.entity.entities.Player;
+import com.hypixel.hytale.server.core.entity.entities.player.data.PlayerRespawnPointData;
+import com.hypixel.hytale.server.core.entity.entities.player.pages.CustomUIPage;
+import com.hypixel.hytale.server.core.entity.entities.player.pages.PageManager;
+import com.hypixel.hytale.server.core.inventory.ItemStack;
+import com.hypixel.hytale.server.core.modules.block.BlockModule;
+import com.hypixel.hytale.server.core.modules.interaction.interaction.CooldownHandler;
+import com.hypixel.hytale.server.core.modules.interaction.interaction.config.client.SimpleBlockInteraction;
+import com.hypixel.hytale.server.core.universe.PlayerRef;
+import com.hypixel.hytale.server.core.universe.world.World;
+import com.hypixel.hytale.server.core.universe.world.chunk.BlockComponentChunk;
+import com.hypixel.hytale.server.core.universe.world.meta.state.RespawnBlock;
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
+import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import java.util.UUID;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+public class BedInteraction
+extends SimpleBlockInteraction {
+    @Nonnull
+    private static final Message MESSAGE_SERVER_CUSTOM_UI_RESPAWN_POINT_CLAIMED = Message.translation((String)"server.customUI.respawnPointClaimed");
+    @Nonnull
+    public static final BuilderCodec<BedInteraction> CODEC = ((BuilderCodec.Builder)BuilderCodec.builder(BedInteraction.class, BedInteraction::new, (BuilderCodec)SimpleBlockInteraction.CODEC).documentation("Interact with a bed block, ostensibly to sleep in it.")).build();
+
+    protected void interactWithBlock(@Nonnull World world, @Nonnull CommandBuffer<EntityStore> commandBuffer, @Nonnull InteractionType type, @Nonnull InteractionContext context, @Nullable ItemStack itemInHand, @Nonnull Vector3i pos, @Nonnull CooldownHandler cooldownHandler) {
+        RespawnConfig respawnConfig;
+        int radiusLimitRespawnPoint;
+        Ref ref = context.getEntity();
+        Player playerComponent = (Player)commandBuffer.getComponent(ref, Player.getComponentType());
+        if (playerComponent == null) {
+            return;
+        }
+        Store store = commandBuffer.getStore();
+        PlayerRef playerRefComponent = (PlayerRef)commandBuffer.getComponent(ref, PlayerRef.getComponentType());
+        if (playerRefComponent == null) {
+            return;
+        }
+        UUIDComponent playerUuidComponent = (UUIDComponent)commandBuffer.getComponent(ref, UUIDComponent.getComponentType());
+        if (playerUuidComponent == null) {
+            return;
+        }
+        UUID playerUuid = playerUuidComponent.getUuid();
+        long chunkIndex = ChunkUtil.indexChunkFromBlock((int)pos.x, (int)pos.z);
+        Ref chunkRef = world.getChunkStore().getChunkReference(chunkIndex);
+        if (chunkRef == null || !chunkRef.isValid()) {
+            return;
+        }
+        Store chunkStore = chunkRef.getStore();
+        BlockComponentChunk blockComponentChunk = (BlockComponentChunk)chunkStore.getComponent(chunkRef, BlockComponentChunk.getComponentType());
+        if (blockComponentChunk == null) {
+            return;
+        }
+        int blockIndex = ChunkUtil.indexBlockInColumn((int)pos.x, (int)pos.y, (int)pos.z);
+        Ref blockRef = blockComponentChunk.getEntityReference(blockIndex);
+        if (blockRef == null || !blockRef.isValid()) {
+            Holder holder = ChunkStore.REGISTRY.newHolder();
+            holder.putComponent(BlockModule.BlockStateInfo.getComponentType(), (Component)new BlockModule.BlockStateInfo(blockIndex, chunkRef));
+            holder.ensureComponent(RespawnBlock.getComponentType());
+            blockRef = chunkStore.addEntity(holder, AddReason.SPAWN);
+        }
+        if (blockRef == null || !blockRef.isValid()) {
+            return;
+        }
+        RespawnBlock respawnBlockComponent = (RespawnBlock)chunkStore.getComponent(blockRef, RespawnBlock.getComponentType());
+        if (respawnBlockComponent == null) {
+            return;
+        }
+        UUID ownerUUID = respawnBlockComponent.getOwnerUUID();
+        PageManager pageManager = playerComponent.getPageManager();
+        boolean isOwner = playerUuid.equals(ownerUUID);
+        if (isOwner) {
+            BlockPosition targetBlockPosition = (BlockPosition)context.getMetaStore().getMetaObject(TARGET_BLOCK_RAW);
+            Vector3f whereWasHit = new Vector3f((float)targetBlockPosition.x + 0.5f, (float)targetBlockPosition.y + 0.5f, (float)targetBlockPosition.z + 0.5f);
+            BlockMountAPI.BlockMountResult result = BlockMountAPI.mountOnBlock((Ref<EntityStore>)ref, commandBuffer, pos, whereWasHit);
+            if (result instanceof BlockMountAPI.DidNotMount) {
+                playerComponent.sendMessage(Message.translation((String)"server.interactions.didNotMount").param("state", result.toString()));
+            } else if (result instanceof BlockMountAPI.Mounted) {
+                commandBuffer.putComponent(ref, PlayerSomnolence.getComponentType(), (Component)PlayerSleep.NoddingOff.createComponent());
+                commandBuffer.run(s -> SleepNotificationSystem.maybeDoNotification((Store<EntityStore>)s, false));
+            }
+            return;
+        }
+        if (ownerUUID != null) {
+            playerComponent.sendMessage(MESSAGE_SERVER_CUSTOM_UI_RESPAWN_POINT_CLAIMED);
+            return;
+        }
+        PlayerRespawnPointData[] respawnPoints = playerComponent.getPlayerConfigData().getPerWorldData(world.getName()).getRespawnPoints();
+        PlayerRespawnPointData[] nearbyRespawnPoints = BedInteraction.getNearbySavedRespawnPoints(pos, respawnPoints, radiusLimitRespawnPoint = (respawnConfig = world.getGameplayConfig().getRespawnConfig()).getRadiusLimitRespawnPoint());
+        if (nearbyRespawnPoints != null) {
+            pageManager.openCustomPage(ref, store, (CustomUIPage)new OverrideNearbyRespawnPointPage(playerRefComponent, type, pos, respawnBlockComponent, nearbyRespawnPoints, radiusLimitRespawnPoint));
+            return;
+        }
+        if (respawnPoints != null && respawnPoints.length >= respawnConfig.getMaxRespawnPointsPerPlayer()) {
+            pageManager.openCustomPage(ref, store, (CustomUIPage)new SelectOverrideRespawnPointPage(playerRefComponent, type, pos, respawnBlockComponent, respawnPoints));
+            return;
+        }
+        pageManager.openCustomPage(ref, store, (CustomUIPage)new SetNameRespawnPointPage(playerRefComponent, type, pos, respawnBlockComponent));
+    }
+
+    protected void simulateInteractWithBlock(@Nonnull InteractionType type, @Nonnull InteractionContext context, @Nullable ItemStack itemInHand, @Nonnull World world, @Nonnull Vector3i targetBlock) {
+    }
+
+    @Nullable
+    private static PlayerRespawnPointData[] getNearbySavedRespawnPoints(@Nonnull Vector3i currentRespawnPointPosition, @Nullable PlayerRespawnPointData[] respawnPoints, int radiusLimitRespawnPoint) {
+        if (respawnPoints == null || respawnPoints.length == 0) {
+            return null;
+        }
+        ObjectArrayList nearbyRespawnPointList = new ObjectArrayList();
+        for (int i = 0; i < respawnPoints.length; ++i) {
+            PlayerRespawnPointData respawnPoint = respawnPoints[i];
+            Vector3i respawnPointPosition = respawnPoint.getBlockPosition();
+            if (!(respawnPointPosition.distanceTo(currentRespawnPointPosition.x, respawnPointPosition.y, currentRespawnPointPosition.z) < (double)radiusLimitRespawnPoint)) continue;
+            nearbyRespawnPointList.add((Object)respawnPoint);
+        }
+        return nearbyRespawnPointList.isEmpty() ? null : (PlayerRespawnPointData[])nearbyRespawnPointList.toArray(PlayerRespawnPointData[]::new);
+    }
+
+    @Nonnull
+    public String toString() {
+        return "BedInteraction{} " + super.toString();
+    }
+}
+

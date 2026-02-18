@@ -1,0 +1,704 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.builtin.mounts;
+
+import com.hypixel.hytale.builtin.mounts.BlockMountComponent;
+import com.hypixel.hytale.builtin.mounts.MountedByComponent;
+import com.hypixel.hytale.builtin.mounts.MountedComponent;
+import com.hypixel.hytale.builtin.mounts.minecart.MinecartComponent;
+import com.hypixel.hytale.component.AddReason;
+import com.hypixel.hytale.component.Archetype;
+import com.hypixel.hytale.component.ArchetypeChunk;
+import com.hypixel.hytale.component.CommandBuffer;
+import com.hypixel.hytale.component.Component;
+import com.hypixel.hytale.component.ComponentType;
+import com.hypixel.hytale.component.Holder;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.RemoveReason;
+import com.hypixel.hytale.component.ResourceType;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.component.SystemGroup;
+import com.hypixel.hytale.component.dependency.Dependency;
+import com.hypixel.hytale.component.dependency.Order;
+import com.hypixel.hytale.component.dependency.OrderPriority;
+import com.hypixel.hytale.component.dependency.RootDependency;
+import com.hypixel.hytale.component.dependency.SystemDependency;
+import com.hypixel.hytale.component.dependency.SystemGroupDependency;
+import com.hypixel.hytale.component.query.Query;
+import com.hypixel.hytale.component.system.HolderSystem;
+import com.hypixel.hytale.component.system.RefChangeSystem;
+import com.hypixel.hytale.component.system.RefSystem;
+import com.hypixel.hytale.component.system.tick.EntityTickingSystem;
+import com.hypixel.hytale.math.vector.Vector3d;
+import com.hypixel.hytale.math.vector.Vector3f;
+import com.hypixel.hytale.protocol.AnimationSlot;
+import com.hypixel.hytale.protocol.BlockMount;
+import com.hypixel.hytale.protocol.ComponentUpdate;
+import com.hypixel.hytale.protocol.ComponentUpdateType;
+import com.hypixel.hytale.protocol.GameMode;
+import com.hypixel.hytale.protocol.MountController;
+import com.hypixel.hytale.protocol.MountedUpdate;
+import com.hypixel.hytale.protocol.MovementStates;
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.mountpoints.BlockMountPoint;
+import com.hypixel.hytale.server.core.entity.AnimationUtils;
+import com.hypixel.hytale.server.core.entity.entities.Player;
+import com.hypixel.hytale.server.core.entity.movement.MovementStatesComponent;
+import com.hypixel.hytale.server.core.inventory.ItemStack;
+import com.hypixel.hytale.server.core.modules.entity.component.Interactable;
+import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent;
+import com.hypixel.hytale.server.core.modules.entity.damage.Damage;
+import com.hypixel.hytale.server.core.modules.entity.damage.DamageEventSystem;
+import com.hypixel.hytale.server.core.modules.entity.damage.DamageModule;
+import com.hypixel.hytale.server.core.modules.entity.damage.DeathComponent;
+import com.hypixel.hytale.server.core.modules.entity.item.ItemComponent;
+import com.hypixel.hytale.server.core.modules.entity.player.PlayerInput;
+import com.hypixel.hytale.server.core.modules.entity.player.PlayerSystems;
+import com.hypixel.hytale.server.core.modules.entity.teleport.Teleport;
+import com.hypixel.hytale.server.core.modules.entity.teleport.TeleportSystems;
+import com.hypixel.hytale.server.core.modules.entity.tracker.EntityTrackerSystems;
+import com.hypixel.hytale.server.core.modules.entity.tracker.NetworkId;
+import com.hypixel.hytale.server.core.modules.time.TimeResource;
+import com.hypixel.hytale.server.core.prefab.PrefabCopyableComponent;
+import com.hypixel.hytale.server.core.universe.world.World;
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
+import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+public class MountSystems {
+    private static void handleMountedRemoval(@Nonnull Ref<EntityStore> ref, @Nonnull CommandBuffer<EntityStore> commandBuffer, @Nonnull MountedComponent component) {
+        Store chunkStore;
+        BlockMountComponent seatComponent;
+        Ref<ChunkStore> mountedToBlock;
+        MountedByComponent mountedBy;
+        Ref<EntityStore> mountedToEntity = component.getMountedToEntity();
+        if (mountedToEntity != null && mountedToEntity.isValid() && (mountedBy = (MountedByComponent)commandBuffer.getComponent(mountedToEntity, MountedByComponent.getComponentType())) != null) {
+            mountedBy.removePassenger(ref);
+        }
+        if ((mountedToBlock = component.getMountedToBlock()) != null && mountedToBlock.isValid() && (seatComponent = (BlockMountComponent)(chunkStore = mountedToBlock.getStore()).getComponent(mountedToBlock, BlockMountComponent.getComponentType())) != null) {
+            seatComponent.removeSeatedEntity(ref);
+            if (seatComponent.isDead()) {
+                chunkStore.removeComponent(mountedToBlock, BlockMountComponent.getComponentType());
+            }
+        }
+    }
+
+    public static class MountedEntityDeath
+    extends RefChangeSystem<EntityStore, DeathComponent> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, DeathComponent> deathComponentType;
+
+        public MountedEntityDeath(@Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType, @Nonnull ComponentType<EntityStore, DeathComponent> deathComponentType) {
+            this.mountedComponentType = mountedComponentType;
+            this.deathComponentType = deathComponentType;
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.mountedComponentType;
+        }
+
+        @Nonnull
+        public ComponentType<EntityStore, DeathComponent> componentType() {
+            return this.deathComponentType;
+        }
+
+        public void onComponentAdded(@Nonnull Ref<EntityStore> ref, @Nonnull DeathComponent component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            commandBuffer.removeComponent(ref, this.mountedComponentType);
+        }
+
+        public void onComponentSet(@Nonnull Ref<EntityStore> ref, @Nullable DeathComponent oldComponent, @Nonnull DeathComponent newComponent, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<EntityStore> ref, @Nonnull DeathComponent component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+    }
+
+    public static class TeleportMountedEntity
+    extends RefChangeSystem<EntityStore, Teleport> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, Teleport> teleportComponentType;
+        @Nonnull
+        private final Set<Dependency<EntityStore>> dependencies = Set.of(new SystemDependency(Order.BEFORE, TeleportSystems.MoveSystem.class, OrderPriority.CLOSEST), new SystemDependency(Order.BEFORE, TeleportSystems.PlayerMoveSystem.class, OrderPriority.CLOSEST));
+
+        public TeleportMountedEntity(@Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType, @Nonnull ComponentType<EntityStore, Teleport> teleportComponentType) {
+            this.mountedComponentType = mountedComponentType;
+            this.teleportComponentType = teleportComponentType;
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.mountedComponentType;
+        }
+
+        @Nonnull
+        public ComponentType<EntityStore, Teleport> componentType() {
+            return this.teleportComponentType;
+        }
+
+        public void onComponentAdded(@Nonnull Ref<EntityStore> ref, @Nonnull Teleport component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            commandBuffer.removeComponent(ref, this.mountedComponentType);
+        }
+
+        public void onComponentSet(@Nonnull Ref<EntityStore> ref, @Nullable Teleport oldComponent, @Nonnull Teleport newComponent, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<EntityStore> ref, @Nonnull Teleport component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        @Nonnull
+        public Set<Dependency<EntityStore>> getDependencies() {
+            return this.dependencies;
+        }
+    }
+
+    public static class OnMinecartHit
+    extends DamageEventSystem {
+        private static final Duration HIT_RESET_TIME = Duration.ofSeconds(10L);
+        private static final int NUMBER_OF_HITS = 3;
+        @Nonnull
+        private final ComponentType<EntityStore, MinecartComponent> minecartComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, TransformComponent> transformComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, Player> playerComponentType;
+        @Nonnull
+        private final ResourceType<EntityStore, TimeResource> timeResourceType;
+        @Nonnull
+        private final Query<EntityStore> query;
+        @Nonnull
+        private final Set<Dependency<EntityStore>> dependencies = Set.of(new SystemGroupDependency(Order.AFTER, DamageModule.get().getGatherDamageGroup()), new SystemGroupDependency(Order.AFTER, DamageModule.get().getFilterDamageGroup()), new SystemGroupDependency(Order.BEFORE, DamageModule.get().getInspectDamageGroup()));
+
+        public OnMinecartHit(@Nonnull ComponentType<EntityStore, MinecartComponent> minecartComponentType, @Nonnull ComponentType<EntityStore, TransformComponent> transformComponentType, @Nonnull ComponentType<EntityStore, Player> playerComponentType, @Nonnull ResourceType<EntityStore, TimeResource> timeResourceType) {
+            this.minecartComponentType = minecartComponentType;
+            this.transformComponentType = transformComponentType;
+            this.playerComponentType = playerComponentType;
+            this.timeResourceType = timeResourceType;
+            this.query = Archetype.of((ComponentType[])new ComponentType[]{minecartComponentType, transformComponentType});
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.query;
+        }
+
+        @Nonnull
+        public Set<Dependency<EntityStore>> getDependencies() {
+            return this.dependencies;
+        }
+
+        public void handle(int index, @Nonnull ArchetypeChunk<EntityStore> archetypeChunk, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer, @Nonnull Damage damage) {
+            MinecartComponent minecartComponent = (MinecartComponent)archetypeChunk.getComponent(index, this.minecartComponentType);
+            assert (minecartComponent != null);
+            Instant currentTime = ((TimeResource)commandBuffer.getResource(this.timeResourceType)).getNow();
+            if (minecartComponent.getLastHit() != null && currentTime.isAfter(minecartComponent.getLastHit().plus(HIT_RESET_TIME))) {
+                minecartComponent.setLastHit(null);
+                minecartComponent.setNumberOfHits(0);
+            }
+            if (damage.getAmount() <= 0.0f) {
+                return;
+            }
+            minecartComponent.setNumberOfHits(minecartComponent.getNumberOfHits() + 1);
+            minecartComponent.setLastHit(currentTime);
+            if (minecartComponent.getNumberOfHits() == 3) {
+                commandBuffer.removeEntity(archetypeChunk.getReferenceTo(index), RemoveReason.REMOVE);
+                boolean shouldDropItem = true;
+                Damage.Source source = damage.getSource();
+                if (source instanceof Damage.EntitySource) {
+                    Player playerComponent;
+                    Damage.EntitySource source2 = (Damage.EntitySource)source;
+                    Player player = playerComponent = source2.getRef().isValid() ? (Player)commandBuffer.getComponent(source2.getRef(), this.playerComponentType) : null;
+                    if (playerComponent != null) {
+                        boolean bl = shouldDropItem = playerComponent.getGameMode() != GameMode.Creative;
+                    }
+                }
+                if (shouldDropItem && minecartComponent.getSourceItem() != null) {
+                    TransformComponent transform = (TransformComponent)archetypeChunk.getComponent(index, this.transformComponentType);
+                    assert (transform != null);
+                    Holder drop = ItemComponent.generateItemDrop(commandBuffer, (ItemStack)new ItemStack(minecartComponent.getSourceItem()), (Vector3d)transform.getPosition(), (Vector3f)transform.getRotation(), (float)0.0f, (float)1.0f, (float)0.0f);
+                    if (drop != null) {
+                        commandBuffer.addEntity(drop, AddReason.SPAWN);
+                    }
+                }
+            }
+        }
+    }
+
+    public static class EnsureMinecartComponents
+    extends HolderSystem<EntityStore> {
+        @Nonnull
+        private final ComponentType<EntityStore, MinecartComponent> minecartComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, Interactable> interactableComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, NetworkId> networkIdComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, PrefabCopyableComponent> prefabCopyableComponentType;
+
+        public EnsureMinecartComponents(@Nonnull ComponentType<EntityStore, MinecartComponent> minecartComponentType, @Nonnull ComponentType<EntityStore, Interactable> interactableComponentType, @Nonnull ComponentType<EntityStore, NetworkId> networkIdComponentType, @Nonnull ComponentType<EntityStore, PrefabCopyableComponent> prefabCopyableComponentType) {
+            this.minecartComponentType = minecartComponentType;
+            this.interactableComponentType = interactableComponentType;
+            this.networkIdComponentType = networkIdComponentType;
+            this.prefabCopyableComponentType = prefabCopyableComponentType;
+        }
+
+        public void onEntityAdd(@Nonnull Holder<EntityStore> holder, @Nonnull AddReason reason, @Nonnull Store<EntityStore> store) {
+            holder.ensureComponent(this.interactableComponentType);
+            holder.putComponent(this.networkIdComponentType, (Component)new NetworkId(((EntityStore)store.getExternalData()).takeNextNetworkId()));
+            holder.ensureComponent(this.prefabCopyableComponentType);
+        }
+
+        public void onEntityRemoved(@Nonnull Holder<EntityStore> holder, @Nonnull RemoveReason reason, @Nonnull Store<EntityStore> store) {
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.minecartComponentType;
+        }
+
+        @Nonnull
+        public Set<Dependency<EntityStore>> getDependencies() {
+            return RootDependency.firstSet();
+        }
+    }
+
+    public static class HandleMountInput
+    extends EntityTickingSystem<EntityStore> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, PlayerInput> playerInputComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, MovementStatesComponent> movementStatesComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, TransformComponent> transformComponentType;
+        @Nonnull
+        private final Query<EntityStore> query;
+        @Nonnull
+        private final Set<Dependency<EntityStore>> deps = Set.of(new SystemDependency(Order.BEFORE, PlayerSystems.ProcessPlayerInput.class));
+
+        public HandleMountInput(@Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType, @Nonnull ComponentType<EntityStore, PlayerInput> playerInputComponentType, @Nonnull ComponentType<EntityStore, MovementStatesComponent> movementStatesComponentType, @Nonnull ComponentType<EntityStore, TransformComponent> transformComponentType) {
+            this.mountedComponentType = mountedComponentType;
+            this.playerInputComponentType = playerInputComponentType;
+            this.movementStatesComponentType = movementStatesComponentType;
+            this.transformComponentType = transformComponentType;
+            this.query = Query.and((Query[])new Query[]{mountedComponentType, playerInputComponentType});
+        }
+
+        public void tick(float dt, int index, @Nonnull ArchetypeChunk<EntityStore> archetypeChunk, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            MountedComponent mountedComponent = (MountedComponent)archetypeChunk.getComponent(index, this.mountedComponentType);
+            assert (mountedComponent != null);
+            PlayerInput playerInputComponent = (PlayerInput)archetypeChunk.getComponent(index, this.playerInputComponentType);
+            assert (playerInputComponent != null);
+            MountController controller = mountedComponent.getControllerType();
+            Ref targetRef = controller == MountController.BlockMount ? archetypeChunk.getReferenceTo(index) : mountedComponent.getMountedToEntity();
+            List queue = playerInputComponent.getMovementUpdateQueue();
+            for (int i = 0; i < queue.size(); ++i) {
+                TransformComponent transform;
+                MovementStatesComponent movementStatesComponent;
+                MovementStates states;
+                PlayerInput.InputUpdate inputUpdate = (PlayerInput.InputUpdate)queue.get(i);
+                if (controller == MountController.BlockMount && (inputUpdate instanceof PlayerInput.RelativeMovement || inputUpdate instanceof PlayerInput.AbsoluteMovement)) {
+                    if (mountedComponent.getMountedDurationMs() < 600L) continue;
+                    Ref ref = archetypeChunk.getReferenceTo(index);
+                    commandBuffer.tryRemoveComponent(ref, this.mountedComponentType);
+                }
+                if (inputUpdate instanceof PlayerInput.SetRiderMovementStates) {
+                    PlayerInput.SetRiderMovementStates s = (PlayerInput.SetRiderMovementStates)inputUpdate;
+                    states = s.movementStates();
+                    movementStatesComponent = (MovementStatesComponent)archetypeChunk.getComponent(index, this.movementStatesComponentType);
+                    if (movementStatesComponent == null) continue;
+                    movementStatesComponent.setMovementStates(states);
+                    continue;
+                }
+                if (inputUpdate instanceof PlayerInput.WishMovement) continue;
+                if (inputUpdate instanceof PlayerInput.RelativeMovement) {
+                    PlayerInput.RelativeMovement relative = (PlayerInput.RelativeMovement)inputUpdate;
+                    relative.apply(commandBuffer, archetypeChunk, index);
+                    transform = (TransformComponent)commandBuffer.getComponent(targetRef, this.transformComponentType);
+                    if (transform == null) continue;
+                    transform.getPosition().add(relative.getX(), relative.getY(), relative.getZ());
+                    continue;
+                }
+                if (inputUpdate instanceof PlayerInput.AbsoluteMovement) {
+                    PlayerInput.AbsoluteMovement absolute = (PlayerInput.AbsoluteMovement)inputUpdate;
+                    absolute.apply(commandBuffer, archetypeChunk, index);
+                    transform = (TransformComponent)commandBuffer.getComponent(targetRef, this.transformComponentType);
+                    if (transform == null) continue;
+                    transform.getPosition().assign(absolute.getX(), absolute.getY(), absolute.getZ());
+                    continue;
+                }
+                if (inputUpdate instanceof PlayerInput.SetMovementStates) {
+                    PlayerInput.SetMovementStates s = (PlayerInput.SetMovementStates)inputUpdate;
+                    states = s.movementStates();
+                    movementStatesComponent = (MovementStatesComponent)commandBuffer.getComponent(targetRef, this.movementStatesComponentType);
+                    if (movementStatesComponent == null) continue;
+                    movementStatesComponent.setMovementStates(states);
+                    continue;
+                }
+                if (inputUpdate instanceof PlayerInput.SetBody) {
+                    PlayerInput.SetBody body = (PlayerInput.SetBody)inputUpdate;
+                    body.apply(commandBuffer, archetypeChunk, index);
+                    transform = (TransformComponent)commandBuffer.getComponent(targetRef, this.transformComponentType);
+                    if (transform == null) continue;
+                    transform.getRotation().assign(body.direction().pitch, body.direction().yaw, body.direction().roll);
+                    continue;
+                }
+                if (!(inputUpdate instanceof PlayerInput.SetHead)) continue;
+                PlayerInput.SetHead head = (PlayerInput.SetHead)inputUpdate;
+                head.apply(commandBuffer, archetypeChunk, index);
+            }
+            queue.clear();
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.query;
+        }
+
+        @Nonnull
+        public Set<Dependency<EntityStore>> getDependencies() {
+            return this.deps;
+        }
+    }
+
+    public static class RemoveBlockSeat
+    extends RefSystem<ChunkStore> {
+        @Nonnull
+        private final ComponentType<ChunkStore, BlockMountComponent> blockMountComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+
+        public RemoveBlockSeat(@Nonnull ComponentType<ChunkStore, BlockMountComponent> blockMountComponentType, @Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType) {
+            this.blockMountComponentType = blockMountComponentType;
+            this.mountedComponentType = mountedComponentType;
+        }
+
+        public void onEntityAdded(@Nonnull Ref<ChunkStore> ref, @Nonnull AddReason reason, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+        }
+
+        public void onEntityRemove(@Nonnull Ref<ChunkStore> ref, @Nonnull RemoveReason reason, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+            BlockMountComponent blockSeatComponent = (BlockMountComponent)commandBuffer.getComponent(ref, this.blockMountComponentType);
+            assert (blockSeatComponent != null);
+            ObjectArrayList dismounting = new ObjectArrayList(blockSeatComponent.getSeatedEntities());
+            World world = ((ChunkStore)ref.getStore().getExternalData()).getWorld();
+            for (Ref seated : dismounting) {
+                blockSeatComponent.removeSeatedEntity((Ref<EntityStore>)seated);
+                world.execute(() -> {
+                    if (!seated.isValid()) {
+                        return;
+                    }
+                    seated.getStore().tryRemoveComponent(seated, this.mountedComponentType);
+                });
+            }
+        }
+
+        @Nonnull
+        public Query<ChunkStore> getQuery() {
+            return this.blockMountComponentType;
+        }
+    }
+
+    public static class RemoveMountedBy
+    extends RefSystem<EntityStore> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedByComponent> mountedByComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+
+        public RemoveMountedBy(@Nonnull ComponentType<EntityStore, MountedByComponent> mountedByComponentType, @Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType) {
+            this.mountedByComponentType = mountedByComponentType;
+            this.mountedComponentType = mountedComponentType;
+        }
+
+        public void onEntityAdded(@Nonnull Ref<EntityStore> ref, @Nonnull AddReason reason, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onEntityRemove(@Nonnull Ref<EntityStore> ref, @Nonnull RemoveReason reason, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            MountedByComponent mountedByComponent = (MountedByComponent)commandBuffer.getComponent(ref, this.mountedByComponentType);
+            assert (mountedByComponent != null);
+            for (Ref<EntityStore> p : mountedByComponent.getPassengers()) {
+                Ref<EntityStore> targetRef;
+                MountedComponent mountedComponent;
+                if (!p.isValid() || (mountedComponent = (MountedComponent)commandBuffer.getComponent(p, this.mountedComponentType)) == null || (targetRef = mountedComponent.getMountedToEntity()) == null || targetRef.isValid() && !targetRef.equals(ref)) continue;
+                commandBuffer.removeComponent(p, this.mountedComponentType);
+            }
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.mountedByComponentType;
+        }
+    }
+
+    public static class PlayerMount
+    extends RefChangeSystem<EntityStore, MountedComponent> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, PlayerInput> playerInputComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, NetworkId> networkIdComponentType;
+        @Nonnull
+        private final Query<EntityStore> query;
+
+        public PlayerMount(@Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType, @Nonnull ComponentType<EntityStore, PlayerInput> playerInputComponentType, @Nonnull ComponentType<EntityStore, NetworkId> networkIdComponentType) {
+            this.mountedComponentType = mountedComponentType;
+            this.playerInputComponentType = playerInputComponentType;
+            this.networkIdComponentType = networkIdComponentType;
+            this.query = playerInputComponentType;
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.query;
+        }
+
+        @Nonnull
+        public ComponentType<EntityStore, MountedComponent> componentType() {
+            return this.mountedComponentType;
+        }
+
+        public void onComponentAdded(@Nonnull Ref<EntityStore> ref, @Nonnull MountedComponent component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            MountedComponent mountedComponent = (MountedComponent)commandBuffer.getComponent(ref, this.mountedComponentType);
+            assert (mountedComponent != null);
+            PlayerInput playerInputComponent = (PlayerInput)commandBuffer.getComponent(ref, this.playerInputComponentType);
+            assert (playerInputComponent != null);
+            Ref<EntityStore> mountRef = mountedComponent.getMountedToEntity();
+            if (mountRef == null || !mountRef.isValid()) {
+                return;
+            }
+            NetworkId mountNetworkIdComponent = (NetworkId)commandBuffer.getComponent(mountRef, this.networkIdComponentType);
+            if (mountNetworkIdComponent == null) {
+                return;
+            }
+            int mountNetworkId = mountNetworkIdComponent.getId();
+            playerInputComponent.setMountId(mountNetworkId);
+            playerInputComponent.getMovementUpdateQueue().clear();
+        }
+
+        public void onComponentSet(@Nonnull Ref<EntityStore> ref, @Nullable MountedComponent oldComponent, @Nonnull MountedComponent newComponent, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<EntityStore> ref, @Nonnull MountedComponent component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            PlayerInput playerInputComponent = (PlayerInput)commandBuffer.getComponent(ref, this.playerInputComponentType);
+            assert (playerInputComponent != null);
+            playerInputComponent.setMountId(0);
+        }
+    }
+
+    public static class RemoveMountedHolder
+    extends HolderSystem<EntityStore> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+
+        public RemoveMountedHolder(@Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType) {
+            this.mountedComponentType = mountedComponentType;
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.mountedComponentType;
+        }
+
+        public void onEntityAdd(@Nonnull Holder<EntityStore> holder, @Nonnull AddReason reason, @Nonnull Store<EntityStore> store) {
+        }
+
+        public void onEntityRemoved(@Nonnull Holder<EntityStore> holder, @Nonnull RemoveReason reason, @Nonnull Store<EntityStore> store) {
+            holder.removeComponent(this.mountedComponentType);
+        }
+    }
+
+    public static class RemoveMounted
+    extends RefSystem<EntityStore> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+
+        public RemoveMounted(@Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType) {
+            this.mountedComponentType = mountedComponentType;
+        }
+
+        public void onEntityAdded(@Nonnull Ref<EntityStore> ref, @Nonnull AddReason reason, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onEntityRemove(@Nonnull Ref<EntityStore> ref, @Nonnull RemoveReason reason, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            MountedComponent mounted = (MountedComponent)commandBuffer.getComponent(ref, this.mountedComponentType);
+            MountSystems.handleMountedRemoval(ref, commandBuffer, mounted);
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.mountedComponentType;
+        }
+    }
+
+    public static class TrackedMounted
+    extends RefChangeSystem<EntityStore, MountedComponent> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, MountedByComponent> mountedByComponentType;
+
+        public TrackedMounted(@Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType, @Nonnull ComponentType<EntityStore, MountedByComponent> mountedByComponentType) {
+            this.mountedComponentType = mountedComponentType;
+            this.mountedByComponentType = mountedByComponentType;
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.mountedComponentType;
+        }
+
+        @Nonnull
+        public ComponentType<EntityStore, MountedComponent> componentType() {
+            return this.mountedComponentType;
+        }
+
+        public void onComponentAdded(@Nonnull Ref<EntityStore> ref, @Nonnull MountedComponent component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            Ref<EntityStore> target = component.getMountedToEntity();
+            if (target == null || !target.isValid()) {
+                return;
+            }
+            MountedByComponent mountedBy = (MountedByComponent)commandBuffer.ensureAndGetComponent(target, this.mountedByComponentType);
+            mountedBy.addPassenger(ref);
+        }
+
+        public void onComponentSet(@Nonnull Ref<EntityStore> ref, MountedComponent oldComponent, @Nonnull MountedComponent newComponent, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<EntityStore> ref, @Nonnull MountedComponent component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            MountSystems.handleMountedRemoval(ref, commandBuffer, component);
+        }
+    }
+
+    public static class TrackerRemove
+    extends RefChangeSystem<EntityStore, MountedComponent> {
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, EntityTrackerSystems.Visible> visibleComponentType;
+
+        public TrackerRemove(@Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType, @Nonnull ComponentType<EntityStore, EntityTrackerSystems.Visible> visibleComponentType) {
+            this.mountedComponentType = mountedComponentType;
+            this.visibleComponentType = visibleComponentType;
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.visibleComponentType;
+        }
+
+        @Nonnull
+        public ComponentType<EntityStore, MountedComponent> componentType() {
+            return this.mountedComponentType;
+        }
+
+        public void onComponentAdded(@Nonnull Ref<EntityStore> ref, @Nonnull MountedComponent component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentSet(@Nonnull Ref<EntityStore> ref, MountedComponent oldComponent, @Nonnull MountedComponent newComponent, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<EntityStore> ref, @Nonnull MountedComponent component, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            if (component.getControllerType() == MountController.BlockMount) {
+                AnimationUtils.stopAnimation(ref, (AnimationSlot)AnimationSlot.Movement, (boolean)true, commandBuffer);
+            }
+            EntityTrackerSystems.Visible visibleComponent = (EntityTrackerSystems.Visible)store.getComponent(ref, this.visibleComponentType);
+            assert (visibleComponent != null);
+            for (EntityTrackerSystems.EntityViewer viewer : visibleComponent.visibleTo.values()) {
+                viewer.queueRemove(ref, ComponentUpdateType.Mounted);
+            }
+        }
+    }
+
+    public static class TrackerUpdate
+    extends EntityTickingSystem<EntityStore> {
+        @Nonnull
+        private final ComponentType<EntityStore, EntityTrackerSystems.Visible> visibleComponentType;
+        @Nonnull
+        private final ComponentType<EntityStore, MountedComponent> mountedComponentType;
+        @Nonnull
+        private final Query<EntityStore> query;
+
+        public TrackerUpdate(@Nonnull ComponentType<EntityStore, EntityTrackerSystems.Visible> visibleComponentType, @Nonnull ComponentType<EntityStore, MountedComponent> mountedComponentType) {
+            this.visibleComponentType = visibleComponentType;
+            this.mountedComponentType = mountedComponentType;
+            this.query = Query.and((Query[])new Query[]{visibleComponentType, mountedComponentType});
+        }
+
+        @Nullable
+        public SystemGroup<EntityStore> getGroup() {
+            return EntityTrackerSystems.QUEUE_UPDATE_GROUP;
+        }
+
+        @Nonnull
+        public Query<EntityStore> getQuery() {
+            return this.query;
+        }
+
+        public boolean isParallel(int archetypeChunkSize, int taskCount) {
+            return EntityTickingSystem.maybeUseParallel((int)archetypeChunkSize, (int)taskCount);
+        }
+
+        public void tick(float dt, int index, @Nonnull ArchetypeChunk<EntityStore> archetypeChunk, @Nonnull Store<EntityStore> store, @Nonnull CommandBuffer<EntityStore> commandBuffer) {
+            EntityTrackerSystems.Visible visibleComponent = (EntityTrackerSystems.Visible)archetypeChunk.getComponent(index, this.visibleComponentType);
+            assert (visibleComponent != null);
+            MountedComponent mountedComponent = (MountedComponent)archetypeChunk.getComponent(index, this.mountedComponentType);
+            assert (mountedComponent != null);
+            Ref ref = archetypeChunk.getReferenceTo(index);
+            if (mountedComponent.consumeNetworkOutdated()) {
+                TrackerUpdate.queueUpdatesFor((Ref<EntityStore>)ref, visibleComponent.visibleTo, mountedComponent);
+            } else if (!visibleComponent.newlyVisibleTo.isEmpty()) {
+                TrackerUpdate.queueUpdatesFor((Ref<EntityStore>)ref, visibleComponent.newlyVisibleTo, mountedComponent);
+            }
+        }
+
+        private static void queueUpdatesFor(@Nonnull Ref<EntityStore> ref, @Nonnull Map<Ref<EntityStore>, EntityTrackerSystems.EntityViewer> visibleTo, @Nonnull MountedComponent component) {
+            MountedUpdate mountedUpdate;
+            Ref<EntityStore> mountedToEntity = component.getMountedToEntity();
+            Ref<ChunkStore> mountedToBlock = component.getMountedToBlock();
+            Vector3f offset = component.getAttachmentOffset();
+            com.hypixel.hytale.protocol.Vector3f netOffset = new com.hypixel.hytale.protocol.Vector3f(offset.x, offset.y, offset.z);
+            if (mountedToEntity != null) {
+                NetworkId mountedToNetworkIdComponent = (NetworkId)ref.getStore().getComponent(mountedToEntity, NetworkId.getComponentType());
+                if (mountedToNetworkIdComponent == null) {
+                    return;
+                }
+                int mountedToNetworkId = mountedToNetworkIdComponent.getId();
+                mountedUpdate = new MountedUpdate(mountedToNetworkId, netOffset, component.getControllerType(), null);
+            } else if (mountedToBlock != null) {
+                BlockMountComponent blockMountComponent = (BlockMountComponent)mountedToBlock.getStore().getComponent(mountedToBlock, BlockMountComponent.getComponentType());
+                if (blockMountComponent == null) {
+                    return;
+                }
+                BlockMountPoint occupiedSeat = blockMountComponent.getSeatBlockBySeatedEntity(ref);
+                if (occupiedSeat == null) {
+                    return;
+                }
+                BlockType blockType = blockMountComponent.getExpectedBlockType();
+                Vector3f position = occupiedSeat.computeWorldSpacePosition(blockMountComponent.getBlockPos());
+                Vector3f rotationEuler = occupiedSeat.computeRotationEuler(blockMountComponent.getExpectedRotation());
+                BlockMount blockMount = new BlockMount(blockMountComponent.getType(), new com.hypixel.hytale.protocol.Vector3f(position.x, position.y, position.z), new com.hypixel.hytale.protocol.Vector3f(rotationEuler.x, rotationEuler.y, rotationEuler.z), BlockType.getAssetMap().getIndex((Object)blockType.getId()));
+                mountedUpdate = new MountedUpdate(0, netOffset, component.getControllerType(), blockMount);
+            } else {
+                throw new UnsupportedOperationException("Couldn't create MountedUpdate packet for MountedComponent");
+            }
+            for (EntityTrackerSystems.EntityViewer viewer : visibleTo.values()) {
+                viewer.queueUpdate(ref, (ComponentUpdate)mountedUpdate);
+            }
+        }
+    }
+}
+

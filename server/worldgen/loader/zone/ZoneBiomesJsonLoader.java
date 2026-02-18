@@ -1,0 +1,62 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.server.worldgen.loader.zone;
+
+import com.google.gson.JsonElement;
+import com.hypixel.hytale.common.map.IWeightedMap;
+import com.hypixel.hytale.common.map.WeightedMap;
+import com.hypixel.hytale.procedurallib.file.FileIO;
+import com.hypixel.hytale.procedurallib.json.JsonLoader;
+import com.hypixel.hytale.procedurallib.json.SeedString;
+import com.hypixel.hytale.server.worldgen.SeedStringResource;
+import com.hypixel.hytale.server.worldgen.biome.TileBiome;
+import com.hypixel.hytale.server.worldgen.loader.biome.TileBiomeJsonLoader;
+import com.hypixel.hytale.server.worldgen.loader.context.BiomeFileContext;
+import com.hypixel.hytale.server.worldgen.loader.context.ZoneFileContext;
+import java.nio.file.Path;
+import java.util.Map;
+import javax.annotation.Nonnull;
+
+public class ZoneBiomesJsonLoader
+extends JsonLoader<SeedStringResource, IWeightedMap<TileBiome>> {
+    protected final ZoneFileContext zoneContext;
+
+    public ZoneBiomesJsonLoader(SeedString<SeedStringResource> seed, Path dataFolder, JsonElement json, ZoneFileContext zone) {
+        super(seed, dataFolder, json);
+        this.zoneContext = zone;
+    }
+
+    @Override
+    public IWeightedMap<TileBiome> load() {
+        WeightedMap.Builder builder = WeightedMap.builder((Object[])TileBiome.EMPTY_ARRAY);
+        for (Map.Entry<String, BiomeFileContext> entry : this.zoneContext.getTileBiomes()) {
+            TileBiome biome = this.loadBiome(entry.getValue());
+            builder.put((Object)biome, biome.getWeight());
+        }
+        if (builder.size() <= 0) {
+            throw new IllegalArgumentException("Could not find any tile biomes for this zone!");
+        }
+        return builder.build();
+    }
+
+    @Nonnull
+    protected TileBiome loadBiome(@Nonnull BiomeFileContext biomeContext) {
+        try {
+            JsonElement biomeJson = (JsonElement)FileIO.load(biomeContext.getPath(), JsonLoader.JSON_OBJ_LOADER);
+            return new TileBiomeJsonLoader(this.seed, this.dataFolder, biomeJson, biomeContext).load();
+        }
+        catch (Throwable e) {
+            throw new Error(String.format("Error while loading tile biome \"%s\" from \"%s\"", biomeContext.getName(), biomeContext.getPath().toString()), e);
+        }
+    }
+
+    public static interface Constants {
+        public static final String ERROR_BIOME_FILES_NULL = "Biome files error occured.";
+        public static final String ERROR_BIOME_FAILED = "Error while loading tile biome \"%s\" from \"%s\"";
+        public static final String ERROR_NO_TILE_BIOMES = "Could not find any tile biomes for this zone!";
+        public static final String FILE_TILE_PREFIX = "Tile.";
+        public static final String FILE_TILE_SUFFIX = ".json";
+    }
+}
+

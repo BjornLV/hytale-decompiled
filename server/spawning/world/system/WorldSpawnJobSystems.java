@@ -1,0 +1,407 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.server.spawning.world.system;
+
+import com.hypixel.fastutil.longs.Long2ObjectConcurrentHashMap;
+import com.hypixel.hytale.component.AddReason;
+import com.hypixel.hytale.component.Archetype;
+import com.hypixel.hytale.component.ArchetypeChunk;
+import com.hypixel.hytale.component.CommandBuffer;
+import com.hypixel.hytale.component.ComponentType;
+import com.hypixel.hytale.component.Holder;
+import com.hypixel.hytale.component.NonTicking;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.RemoveReason;
+import com.hypixel.hytale.component.ResourceType;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.component.query.Query;
+import com.hypixel.hytale.component.system.HolderSystem;
+import com.hypixel.hytale.component.system.RefChangeSystem;
+import com.hypixel.hytale.component.system.tick.EntityTickingSystem;
+import com.hypixel.hytale.function.consumer.TriConsumer;
+import com.hypixel.hytale.logger.HytaleLogger;
+import com.hypixel.hytale.math.vector.Vector3d;
+import com.hypixel.hytale.math.vector.Vector3f;
+import com.hypixel.hytale.server.core.asset.type.fluid.Fluid;
+import com.hypixel.hytale.server.core.entity.Frozen;
+import com.hypixel.hytale.server.core.universe.world.World;
+import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore;
+import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import com.hypixel.hytale.server.flock.FlockPlugin;
+import com.hypixel.hytale.server.npc.NPCPlugin;
+import com.hypixel.hytale.server.npc.asset.builder.Builder;
+import com.hypixel.hytale.server.npc.entities.NPCEntity;
+import com.hypixel.hytale.server.npc.role.Role;
+import com.hypixel.hytale.server.spawning.ISpawnableWithModel;
+import com.hypixel.hytale.server.spawning.SpawnRejection;
+import com.hypixel.hytale.server.spawning.SpawnTestResult;
+import com.hypixel.hytale.server.spawning.SpawningContext;
+import com.hypixel.hytale.server.spawning.assets.spawns.config.NPCSpawn;
+import com.hypixel.hytale.server.spawning.suppression.SuppressionSpanHelper;
+import com.hypixel.hytale.server.spawning.suppression.component.ChunkSuppressionEntry;
+import com.hypixel.hytale.server.spawning.suppression.component.SpawnSuppressionController;
+import com.hypixel.hytale.server.spawning.util.RandomChunkColumnIterator;
+import com.hypixel.hytale.server.spawning.world.ChunkEnvironmentSpawnData;
+import com.hypixel.hytale.server.spawning.world.WorldEnvironmentSpawnData;
+import com.hypixel.hytale.server.spawning.world.component.ChunkSpawnData;
+import com.hypixel.hytale.server.spawning.world.component.ChunkSpawnedNPCData;
+import com.hypixel.hytale.server.spawning.world.component.SpawnJobData;
+import com.hypixel.hytale.server.spawning.world.component.WorldSpawnData;
+import it.unimi.dsi.fastutil.Pair;
+import it.unimi.dsi.fastutil.ints.IntSet;
+import it.unimi.dsi.fastutil.objects.Object2IntMap;
+import java.util.logging.Level;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+public class WorldSpawnJobSystems {
+    private static final HytaleLogger LOGGER = HytaleLogger.forEnclosingClass();
+    private static final Query<ChunkStore> QUERY = Archetype.of((ComponentType[])new ComponentType[]{SpawnJobData.getComponentType(), WorldChunk.getComponentType()});
+    private static final Query<ChunkStore> TICKING_QUERY = Query.and((Query[])new Query[]{Query.not((Query)ChunkStore.REGISTRY.getNonTickingComponentType()), QUERY});
+    private static final int JOB_BUDGET = 64;
+
+    /*
+     * WARNING - Removed try catching itself - possible behaviour change.
+     */
+    @Nonnull
+    private static Result run(@Nonnull SpawnJobData spawnJobData, @Nonnull WorldChunk chunk, @Nonnull ChunkEnvironmentSpawnData chunkEnvironmentSpawnData, @Nonnull WorldSpawnData worldSpawnData, @Nonnull SpawnSuppressionController spawnSuppressionController) {
+        ISpawnableWithModel spawnable;
+        int roleIndex = spawnJobData.getRoleIndex();
+        try {
+            spawnable = WorldSpawnJobSystems.getSpawnable(roleIndex);
+        }
+        catch (IllegalArgumentException e) {
+            WorldSpawnJobSystems.endProbing(Result.PERMANENT_FAILURE, spawnJobData, chunk, worldSpawnData);
+            throw e;
+        }
+        if (spawnable == null) {
+            HytaleLogger.Api context = LOGGER.at(Level.FINEST);
+            if (context.isEnabled()) {
+                context.log("Spawn job %s: Terminated, spawnable %s gone", spawnJobData.getJobId(), (Object)WorldSpawnJobSystems.getSpawnableName(roleIndex));
+            }
+            return WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, chunk, worldSpawnData);
+        }
+        SpawningContext spawningContext = spawnJobData.getSpawningContext();
+        if (!spawningContext.setSpawnable(spawnable)) {
+            HytaleLogger.Api context = LOGGER.at(Level.FINEST);
+            if (context.isEnabled()) {
+                context.log("Spawn job %s: Terminated, Unable to set spawnable %s", spawnJobData.getJobId(), (Object)WorldSpawnJobSystems.getSpawnableName(roleIndex));
+            }
+            return WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, chunk, worldSpawnData);
+        }
+        spawningContext.setChunk(chunk, spawnJobData.getEnvironmentIndex());
+        SuppressionSpanHelper suppressionSpanHelper = spawnJobData.getSuppressionSpanHelper();
+        Long2ObjectConcurrentHashMap<ChunkSuppressionEntry> chunkSuppressionMap = spawnSuppressionController.getChunkSuppressionMap();
+        suppressionSpanHelper.optimiseSuppressedSpans(roleIndex, (ChunkSuppressionEntry)chunkSuppressionMap.get(chunk.getIndex()));
+        try {
+            IntSet spawnBlockSet = spawnJobData.getSpawnConfig().getSpawnBlockSet(roleIndex);
+            int spawnFluidTag = spawnJobData.getSpawnConfig().getSpawnFluidTag(roleIndex);
+            RandomChunkColumnIterator iterator = chunkEnvironmentSpawnData.getRandomChunkColumnIterator();
+            spawnJobData.setBudgetUsed(0);
+            while (spawnJobData.getBudgetUsed() < 64) {
+                iterator.nextPositionAvoidBorders();
+                spawnJobData.adjustBudgetUsed(3);
+                spawningContext.setColumn(iterator.getCurrentX(), iterator.getCurrentZ(), suppressionSpanHelper);
+                Result result = WorldSpawnJobSystems.trySpawn(spawnable, spawnBlockSet, spawnFluidTag, spawnJobData, chunk, chunkEnvironmentSpawnData, worldSpawnData);
+                if (result == Result.TRY_AGAIN) continue;
+                Result result2 = result;
+                return result2;
+            }
+        }
+        finally {
+            spawningContext.release();
+        }
+        return Result.TRY_AGAIN;
+    }
+
+    @Nullable
+    private static ISpawnableWithModel getSpawnable(int roleIndex) {
+        Builder<Role> role = NPCPlugin.get().tryGetCachedValidRole(roleIndex);
+        if (role == null) {
+            return null;
+        }
+        if (!role.isSpawnable()) {
+            throw new IllegalArgumentException("Spawn job: Role must be a spawnable (non-abstract) type for spawning: " + NPCPlugin.get().getName(roleIndex));
+        }
+        if (!(role instanceof ISpawnableWithModel)) {
+            throw new IllegalArgumentException("Spawn job: Need ISpawnableWithModel interface for spawning: " + NPCPlugin.get().getName(roleIndex));
+        }
+        return (ISpawnableWithModel)((Object)role);
+    }
+
+    @Nonnull
+    private static Result trySpawn(@Nonnull ISpawnableWithModel spawnable, IntSet spawnBlockSet, int spawnFluidTag, @Nonnull SpawnJobData spawnJobData, @Nonnull WorldChunk worldChunk, @Nonnull ChunkEnvironmentSpawnData environmentSpawnData, @Nonnull WorldSpawnData worldSpawnData) {
+        spawnJobData.incrementTotalColumnsTested();
+        SpawningContext spawningContext = spawnJobData.getSpawningContext();
+        try {
+            int spansBlocked = 0;
+            int spansTested = 0;
+            while (spawningContext.selectRandomSpawnSpan()) {
+                spawnJobData.adjustBudgetUsed(1);
+                spawnJobData.incrementSpansTried();
+                ++spansTested;
+                if (!spawnJobData.getSpawnConfig().withinLightRange(spawningContext)) {
+                    WorldSpawnJobSystems.rejectSpawn(spawnJobData.getRejectionMap(), SpawnRejection.OUTSIDE_LIGHT_RANGE);
+                } else if (!WorldSpawnJobSystems.canSpawnOnBlock(spawnBlockSet, spawnFluidTag, spawningContext)) {
+                    ++spansBlocked;
+                    WorldSpawnJobSystems.rejectSpawn(spawnJobData.getRejectionMap(), SpawnRejection.INVALID_SPAWN_BLOCK);
+                } else {
+                    SpawnTestResult spawnTestResult = spawningContext.canSpawn();
+                    if (spawnTestResult == SpawnTestResult.TEST_OK) {
+                        return WorldSpawnJobSystems.spawn(spawnJobData, worldChunk, worldSpawnData);
+                    }
+                    if (spawnTestResult == SpawnTestResult.FAIL_INVALID_POSITION) {
+                        WorldSpawnJobSystems.rejectSpawn(spawnJobData.getRejectionMap(), SpawnRejection.INVALID_POSITION);
+                        ++spansBlocked;
+                    } else if (spawnTestResult == SpawnTestResult.FAIL_NO_POSITION) {
+                        WorldSpawnJobSystems.rejectSpawn(spawnJobData.getRejectionMap(), SpawnRejection.NO_POSITION);
+                        ++spansBlocked;
+                    } else if (spawnTestResult == SpawnTestResult.FAIL_NOT_BREATHABLE) {
+                        WorldSpawnJobSystems.rejectSpawn(spawnJobData.getRejectionMap(), SpawnRejection.NOT_BREATHABLE);
+                        ++spansBlocked;
+                    } else {
+                        WorldSpawnJobSystems.rejectSpawn(spawnJobData.getRejectionMap(), SpawnRejection.OTHER);
+                    }
+                }
+                spawningContext.deleteCurrentSpawnSpan();
+            }
+            if (spansBlocked > 0 && spansTested == spansBlocked) {
+                spawnJobData.incrementTotalColumnsBlocked();
+            }
+        }
+        catch (IllegalStateException | NullPointerException e) {
+            LOGGER.at(Level.WARNING).log("%s with spawnable=%s spwnCfg=%s X/Y/Z=%s/%s/%s", (Object)e.getMessage(), (Object)WorldSpawnJobSystems.getSpawnableName(spawnJobData.getRoleIndex()), (Object)((NPCSpawn)spawnJobData.getSpawnConfig().getSpawn()).getId(), (Object)spawningContext.xSpawn, (Object)spawningContext.ySpawn, (Object)spawningContext.zSpawn);
+            spawnable.markNeedsReload();
+            return WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, worldChunk, worldSpawnData);
+        }
+        if (environmentSpawnData.getRandomChunkColumnIterator().isAtSavedIteratorPosition()) {
+            if (spawnJobData.getTotalColumnsBlocked() == spawnJobData.getTotalColumnsTested()) {
+                environmentSpawnData.markRoleAsUnspawnable(spawnJobData.getRoleIndex());
+                HytaleLogger.Api context = LOGGER.at(Level.FINEST);
+                if (context.isEnabled()) {
+                    context.log("Spawn job %s: No column to create %s (env %s) at chunk %s/%s, columns probed %s", (Object)spawnJobData.getJobId(), (Object)WorldSpawnJobSystems.getSpawnableName(spawnJobData.getRoleIndex()), (Object)spawnJobData.getEnvironment().getId(), (Object)worldChunk.getX(), (Object)worldChunk.getZ(), (Object)spawnJobData.getTotalColumnsTested());
+                }
+                if (environmentSpawnData.allRolesUnspawnable()) {
+                    worldSpawnData.queueUnspawnableChunk(spawnJobData.getEnvironmentIndex(), worldChunk.getIndex());
+                    if (context.isEnabled()) {
+                        context.log("Spawn job %s: All roles unspawnable. Queued for processing.", spawnJobData.getJobId());
+                    }
+                }
+            }
+            return WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, worldChunk, worldSpawnData);
+        }
+        return Result.TRY_AGAIN;
+    }
+
+    @Nonnull
+    private static Result spawn(@Nonnull SpawnJobData spawnJobData, @Nonnull WorldChunk worldChunk, @Nonnull WorldSpawnData worldSpawnData) {
+        NPCPlugin npcModule = NPCPlugin.get();
+        SpawningContext spawningContext = spawnJobData.getSpawningContext();
+        Vector3d position = spawningContext.newPosition();
+        Vector3f rotation = spawningContext.newRotation();
+        int roleIndex = spawnJobData.getRoleIndex();
+        try {
+            Store store = spawningContext.world.getEntityStore().getStore();
+            Pair<Ref<EntityStore>, NPCEntity> npcPair = npcModule.spawnEntity((Store<EntityStore>)store, roleIndex, position, rotation, spawningContext.getModel(), (TriConsumer<NPCEntity, Holder<EntityStore>, Store<EntityStore>>)((TriConsumer)(_npc, _holder, _store) -> WorldSpawnJobSystems.preAddToWorld(_npc, (Holder<EntityStore>)_holder, roleIndex, spawnJobData)), null);
+            if (npcPair == null) {
+                LOGGER.at(Level.SEVERE).log("Spawn job %s: Failed to create %s: The spawned entity returned null", (Object)spawnJobData.getJobId(), (Object)npcModule.getName(roleIndex));
+                WorldSpawnJobSystems.rejectSpawn(spawnJobData.getRejectionMap(), SpawnRejection.OTHER);
+                return WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, worldChunk, worldSpawnData);
+            }
+            NPCEntity npcComponent = (NPCEntity)((Object)npcPair.right());
+            Ref npcRef = (Ref)npcPair.left();
+            FlockPlugin.trySpawnFlock((Ref<EntityStore>)npcRef, npcComponent, roleIndex, position, rotation, spawnJobData.getFlockSize(), spawnJobData.getFlockAsset(), (TriConsumer<NPCEntity, Holder<EntityStore>, Store<EntityStore>>)((TriConsumer)(_npc, _holder, _store) -> WorldSpawnJobSystems.preAddToWorld(_npc, (Holder<EntityStore>)_holder, roleIndex, spawnJobData)), null, (Store<EntityStore>)store);
+        }
+        catch (RuntimeException e) {
+            ((HytaleLogger.Api)LOGGER.at(Level.SEVERE).withCause((Throwable)e)).log("Spawn job %s: Failed to create %s: %s", (Object)spawnJobData.getJobId(), (Object)npcModule.getName(roleIndex), (Object)e.getMessage());
+            WorldSpawnJobSystems.rejectSpawn(spawnJobData.getRejectionMap(), SpawnRejection.OTHER);
+            return WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, worldChunk, worldSpawnData);
+        }
+        HytaleLogger.Api context = LOGGER.at(Level.FINEST);
+        if (context.isEnabled()) {
+            context.log("Spawn job %s: Created %s with flock size %s (env %s) at chunk %s/%s, columns probed %s", (Object)spawnJobData.getJobId(), (Object)NPCPlugin.get().getName(roleIndex), (Object)spawnJobData.getFlockSize(), (Object)spawnJobData.getEnvironment().getId(), (Object)worldChunk.getX(), (Object)worldChunk.getZ(), (Object)spawnJobData.getTotalColumnsTested());
+        }
+        spawnJobData.incrementSpansSuccess();
+        return WorldSpawnJobSystems.endProbing(Result.SUCCESS, spawnJobData, worldChunk, worldSpawnData);
+    }
+
+    private static void preAddToWorld(@Nonnull NPCEntity npc, @Nonnull Holder<EntityStore> holder, int roleIndex, @Nonnull SpawnJobData spawnJobData) {
+        npc.setSpawnRoleIndex(roleIndex);
+        if (spawnJobData.isSpawnFrozen()) {
+            holder.ensureComponent(Frozen.getComponentType());
+        }
+        npc.setEnvironment(spawnJobData.getEnvironmentIndex());
+        npc.setSpawnConfiguration(spawnJobData.getSpawnConfigIndex());
+    }
+
+    private static boolean canSpawnOnBlock(@Nullable IntSet spawnBlockSet, int spawnFluidTag, @Nonnull SpawningContext spawningContext) {
+        if (spawnBlockSet == null && spawnFluidTag == Integer.MIN_VALUE) {
+            return true;
+        }
+        if (spawnBlockSet != null && spawnBlockSet.contains(spawningContext.groundBlockId)) {
+            return true;
+        }
+        return spawnFluidTag != Integer.MIN_VALUE && Fluid.getAssetMap().getIndexesForTag(spawnFluidTag).contains(spawningContext.groundFluidId);
+    }
+
+    private static void rejectSpawn(@Nonnull Object2IntMap<SpawnRejection> rejectionMap, @Nonnull SpawnRejection rejection) {
+        rejectionMap.mergeInt((Object)rejection, 1, Integer::sum);
+    }
+
+    protected static Result endProbing(Result result, @Nonnull SpawnJobData spawnJobData, @Nonnull WorldChunk worldChunk, @Nonnull WorldSpawnData worldSpawnData) {
+        HytaleLogger.Api context = LOGGER.at(Level.FINEST);
+        if (context.isEnabled()) {
+            context.log("Term Spawnjob id=%s env=%s role=%s chunk=[%s/%s] tested=%s result=%s budgetUsed=%s", (Object)spawnJobData.getJobId(), (Object)spawnJobData.getEnvironment().getId(), (Object)WorldSpawnJobSystems.getSpawnableName(spawnJobData.getRoleIndex()), (Object)worldChunk.getX(), (Object)worldChunk.getZ(), (Object)spawnJobData.getTotalColumnsTested(), (Object)result, (Object)spawnJobData.getTotalBudgetUsed());
+        }
+        worldSpawnData.untrackNPC(spawnJobData.getEnvironmentIndex(), spawnJobData.getRoleIndex(), spawnJobData.getFlockSize());
+        WorldSpawnJobSystems.updateSpawnStats(worldSpawnData, spawnJobData, result);
+        worldSpawnData.adjustActiveSpawnJobs(-1, -spawnJobData.getFlockSize());
+        return result;
+    }
+
+    private static void updateSpawnStats(@Nonnull WorldSpawnData worldSpawnData, @Nonnull SpawnJobData spawnJobData, Result result) {
+        boolean success = result == Result.SUCCESS;
+        WorldEnvironmentSpawnData worldEnvironmentSpawnStats = worldSpawnData.getWorldEnvironmentSpawnData(spawnJobData.getEnvironmentIndex());
+        worldEnvironmentSpawnStats.updateSpawnStats(spawnJobData.getRoleIndex(), spawnJobData.getSpansTried(), spawnJobData.getSpansSuccess(), spawnJobData.getTotalBudgetUsed(), spawnJobData.getRejectionMap(), success);
+        worldSpawnData.addCompletedSpawnJob(spawnJobData.getTotalBudgetUsed());
+    }
+
+    @Nullable
+    private static String getSpawnableName(int roleIndex) {
+        return NPCPlugin.get().getName(roleIndex);
+    }
+
+    protected static enum Result {
+        SUCCESS,
+        FAILED,
+        TRY_AGAIN,
+        PERMANENT_FAILURE;
+
+    }
+
+    public static class Ticking
+    extends EntityTickingSystem<ChunkStore> {
+        private final ResourceType<EntityStore, WorldSpawnData> worldSpawnDataResourceType;
+        private final ResourceType<EntityStore, SpawnSuppressionController> spawnSuppressionControllerResourceType;
+        private final ComponentType<ChunkStore, SpawnJobData> spawnJobDataComponentType;
+        private final ComponentType<ChunkStore, WorldChunk> worldChunkComponentType;
+        private final ComponentType<ChunkStore, ChunkSpawnData> chunkSpawnDataComponentType;
+        private final ComponentType<ChunkStore, ChunkSpawnedNPCData> chunkSpawnedNPCDataComponentType;
+
+        public Ticking(ResourceType<EntityStore, WorldSpawnData> worldSpawnDataResourceType, ResourceType<EntityStore, SpawnSuppressionController> spawnSuppressionControllerResourceType, ComponentType<ChunkStore, SpawnJobData> spawnJobDataComponentType, ComponentType<ChunkStore, ChunkSpawnData> chunkSpawnDataComponentType, ComponentType<ChunkStore, ChunkSpawnedNPCData> chunkSpawnedNPCDataComponentType) {
+            this.worldSpawnDataResourceType = worldSpawnDataResourceType;
+            this.spawnSuppressionControllerResourceType = spawnSuppressionControllerResourceType;
+            this.spawnJobDataComponentType = spawnJobDataComponentType;
+            this.worldChunkComponentType = WorldChunk.getComponentType();
+            this.chunkSpawnDataComponentType = chunkSpawnDataComponentType;
+            this.chunkSpawnedNPCDataComponentType = chunkSpawnedNPCDataComponentType;
+        }
+
+        public Query<ChunkStore> getQuery() {
+            return QUERY;
+        }
+
+        public boolean isParallel(int archetypeChunkSize, int taskCount) {
+            return false;
+        }
+
+        public void tick(float dt, int index, @Nonnull ArchetypeChunk<ChunkStore> archetypeChunk, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+            World world = ((ChunkStore)store.getExternalData()).getWorld();
+            Store entityStore = world.getEntityStore().getStore();
+            SpawnJobData spawnJobData = (SpawnJobData)archetypeChunk.getComponent(index, this.spawnJobDataComponentType);
+            WorldSpawnData worldSpawnData = (WorldSpawnData)entityStore.getResource(this.worldSpawnDataResourceType);
+            WorldChunk worldChunk = (WorldChunk)archetypeChunk.getComponent(index, this.worldChunkComponentType);
+            if (spawnJobData.isTerminated() || (double)worldSpawnData.getActualNPCs() > worldSpawnData.getExpectedNPCs()) {
+                WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, worldChunk, worldSpawnData);
+                commandBuffer.removeComponent(archetypeChunk.getReferenceTo(index), this.spawnJobDataComponentType);
+                return;
+            }
+            ChunkSpawnData chunkSpawnData = (ChunkSpawnData)archetypeChunk.getComponent(index, this.chunkSpawnDataComponentType);
+            ChunkSpawnedNPCData chunkSpawnedNPCData = (ChunkSpawnedNPCData)archetypeChunk.getComponent(index, this.chunkSpawnedNPCDataComponentType);
+            int environmentIndex = spawnJobData.getEnvironmentIndex();
+            double spawnedNPCs = chunkSpawnedNPCData.getEnvironmentSpawnCount(environmentIndex);
+            ChunkEnvironmentSpawnData chunkEnvironmentSpawnData = chunkSpawnData.getEnvironmentSpawnData(environmentIndex);
+            if (chunkEnvironmentSpawnData.allRolesUnspawnable() || !spawnJobData.isIgnoreFullyPopulated() && chunkEnvironmentSpawnData.isFullyPopulated(spawnedNPCs)) {
+                WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, worldChunk, worldSpawnData);
+                commandBuffer.removeComponent(archetypeChunk.getReferenceTo(index), this.spawnJobDataComponentType);
+                return;
+            }
+            SpawnSuppressionController spawnSuppressionController = (SpawnSuppressionController)entityStore.getResource(this.spawnSuppressionControllerResourceType);
+            Result result = WorldSpawnJobSystems.run(spawnJobData, worldChunk, chunkEnvironmentSpawnData, worldSpawnData, spawnSuppressionController);
+            if (result == Result.SUCCESS) {
+                chunkSpawnData.setLastSpawn(System.nanoTime());
+            }
+            if (result != Result.TRY_AGAIN) {
+                commandBuffer.removeComponent(archetypeChunk.getReferenceTo(index), this.spawnJobDataComponentType);
+            }
+        }
+    }
+
+    public static class TickingState
+    extends RefChangeSystem<ChunkStore, NonTicking<ChunkStore>> {
+        private final ResourceType<EntityStore, WorldSpawnData> worldSpawnDataResourceType;
+        private final ComponentType<ChunkStore, SpawnJobData> spawnJobDataComponentType;
+        private final ComponentType<ChunkStore, WorldChunk> worldChunkComponentType;
+
+        public TickingState(ResourceType<EntityStore, WorldSpawnData> worldSpawnDataResourceType, ComponentType<ChunkStore, SpawnJobData> spawnJobDataComponentType) {
+            this.worldSpawnDataResourceType = worldSpawnDataResourceType;
+            this.spawnJobDataComponentType = spawnJobDataComponentType;
+            this.worldChunkComponentType = WorldChunk.getComponentType();
+        }
+
+        public Query<ChunkStore> getQuery() {
+            return QUERY;
+        }
+
+        @Nonnull
+        public ComponentType<ChunkStore, NonTicking<ChunkStore>> componentType() {
+            return ChunkStore.REGISTRY.getNonTickingComponentType();
+        }
+
+        public void onComponentAdded(@Nonnull Ref<ChunkStore> ref, @Nonnull NonTicking<ChunkStore> component, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+            SpawnJobData spawnJobData = (SpawnJobData)store.getComponent(ref, this.spawnJobDataComponentType);
+            WorldChunk worldChunk = (WorldChunk)store.getComponent(ref, this.worldChunkComponentType);
+            WorldSpawnData worldSpawnData = (WorldSpawnData)((ChunkStore)store.getExternalData()).getWorld().getEntityStore().getStore().getResource(this.worldSpawnDataResourceType);
+            WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, worldChunk, worldSpawnData);
+            commandBuffer.removeComponent(ref, this.spawnJobDataComponentType);
+        }
+
+        public void onComponentSet(@Nonnull Ref<ChunkStore> ref, NonTicking<ChunkStore> oldComponent, @Nonnull NonTicking<ChunkStore> newComponent, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+        }
+
+        public void onComponentRemoved(@Nonnull Ref<ChunkStore> ref, @Nonnull NonTicking<ChunkStore> component, @Nonnull Store<ChunkStore> store, @Nonnull CommandBuffer<ChunkStore> commandBuffer) {
+        }
+    }
+
+    public static class EntityRemoved
+    extends HolderSystem<ChunkStore> {
+        private final ResourceType<EntityStore, WorldSpawnData> worldSpawnDataResourceType;
+        private final ComponentType<ChunkStore, SpawnJobData> spawnJobDataComponentType;
+        private final ComponentType<ChunkStore, WorldChunk> worldChunkComponentType;
+
+        public EntityRemoved(ResourceType<EntityStore, WorldSpawnData> worldSpawnDataResourceType, ComponentType<ChunkStore, SpawnJobData> spawnJobDataComponentType) {
+            this.worldSpawnDataResourceType = worldSpawnDataResourceType;
+            this.spawnJobDataComponentType = spawnJobDataComponentType;
+            this.worldChunkComponentType = WorldChunk.getComponentType();
+        }
+
+        @Nonnull
+        public Query<ChunkStore> getQuery() {
+            return TICKING_QUERY;
+        }
+
+        public void onEntityAdd(@Nonnull Holder<ChunkStore> holder, @Nonnull AddReason reason, @Nonnull Store<ChunkStore> store) {
+        }
+
+        public void onEntityRemoved(@Nonnull Holder<ChunkStore> entityHolder, @Nonnull RemoveReason reason, @Nonnull Store<ChunkStore> store) {
+            SpawnJobData spawnJobData = (SpawnJobData)entityHolder.getComponent(this.spawnJobDataComponentType);
+            WorldChunk worldChunk = (WorldChunk)entityHolder.getComponent(this.worldChunkComponentType);
+            WorldSpawnData worldSpawnData = (WorldSpawnData)((ChunkStore)store.getExternalData()).getWorld().getEntityStore().getStore().getResource(this.worldSpawnDataResourceType);
+            WorldSpawnJobSystems.endProbing(Result.FAILED, spawnJobData, worldChunk, worldSpawnData);
+            entityHolder.removeComponent(this.spawnJobDataComponentType);
+        }
+    }
+}
+

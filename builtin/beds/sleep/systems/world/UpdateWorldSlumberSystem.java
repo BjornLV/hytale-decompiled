@@ -1,0 +1,101 @@
+/*
+ * Decompiled with Jarxplore.
+ */
+package com.hypixel.hytale.builtin.beds.sleep.systems.world;
+
+import com.hypixel.hytale.builtin.beds.sleep.components.PlayerSleep;
+import com.hypixel.hytale.builtin.beds.sleep.components.PlayerSomnolence;
+import com.hypixel.hytale.builtin.beds.sleep.resources.WorldSleep;
+import com.hypixel.hytale.builtin.beds.sleep.resources.WorldSlumber;
+import com.hypixel.hytale.builtin.beds.sleep.resources.WorldSomnolence;
+import com.hypixel.hytale.component.Component;
+import com.hypixel.hytale.component.ComponentAccessor;
+import com.hypixel.hytale.component.ComponentType;
+import com.hypixel.hytale.component.Ref;
+import com.hypixel.hytale.component.ResourceType;
+import com.hypixel.hytale.component.Store;
+import com.hypixel.hytale.component.system.tick.TickingSystem;
+import com.hypixel.hytale.server.core.modules.time.WorldTimeResource;
+import com.hypixel.hytale.server.core.universe.PlayerRef;
+import com.hypixel.hytale.server.core.universe.world.World;
+import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Collection;
+import javax.annotation.Nonnull;
+
+public class UpdateWorldSlumberSystem
+extends TickingSystem<EntityStore> {
+    @Nonnull
+    private final ComponentType<EntityStore, PlayerSomnolence> playerSomnolenceComponentType;
+    @Nonnull
+    private final ResourceType<EntityStore, WorldSomnolence> worldSomnolenceResourceType;
+    @Nonnull
+    private final ResourceType<EntityStore, WorldTimeResource> worldTimeResourceType;
+
+    public UpdateWorldSlumberSystem(@Nonnull ComponentType<EntityStore, PlayerSomnolence> playerSomnolenceComponentType, @Nonnull ResourceType<EntityStore, WorldSomnolence> worldSomnolenceResourceType, @Nonnull ResourceType<EntityStore, WorldTimeResource> worldTimeResourceType) {
+        this.playerSomnolenceComponentType = playerSomnolenceComponentType;
+        this.worldSomnolenceResourceType = worldSomnolenceResourceType;
+        this.worldTimeResourceType = worldTimeResourceType;
+    }
+
+    public void tick(float dt, int systemIndex, @Nonnull Store<EntityStore> store) {
+        boolean sleepingIsOver;
+        World world = ((EntityStore)store.getExternalData()).getWorld();
+        WorldSomnolence worldSomnolenceResource = (WorldSomnolence)store.getResource(this.worldSomnolenceResourceType);
+        WorldSleep worldSleep = worldSomnolenceResource.getState();
+        if (!(worldSleep instanceof WorldSlumber)) {
+            return;
+        }
+        WorldSlumber slumber = (WorldSlumber)worldSleep;
+        slumber.incrementProgressSeconds(dt);
+        boolean itsMorningTimeToWAKEUP = slumber.getProgressSeconds() >= slumber.getIrlDurationSeconds();
+        boolean someoneIsAwake = UpdateWorldSlumberSystem.isSomeoneAwake(store, this.playerSomnolenceComponentType);
+        boolean bl = sleepingIsOver = itsMorningTimeToWAKEUP || someoneIsAwake;
+        if (!sleepingIsOver) {
+            return;
+        }
+        worldSomnolenceResource.setState(WorldSleep.Awake.INSTANCE);
+        WorldTimeResource timeResource = (WorldTimeResource)store.getResource(this.worldTimeResourceType);
+        Instant now = timeResource.getGameTime();
+        Instant wakeUpTime = UpdateWorldSlumberSystem.computeWakeupTime(slumber);
+        timeResource.setGameTime(wakeUpTime, world, store);
+        store.forEachEntityParallel(this.playerSomnolenceComponentType, (index, archetypeChunk, commandBuffer) -> {
+            PlayerSomnolence somnolenceComponent = (PlayerSomnolence)archetypeChunk.getComponent(index, this.playerSomnolenceComponentType);
+            assert (somnolenceComponent != null);
+            if (somnolenceComponent.getSleepState() instanceof PlayerSleep.Slumber) {
+                Ref ref = archetypeChunk.getReferenceTo(index);
+                PlayerSomnolence sleepComponent = PlayerSleep.MorningWakeUp.createComponent(itsMorningTimeToWAKEUP ? now : null);
+                commandBuffer.putComponent(ref, this.playerSomnolenceComponentType, (Component)sleepComponent);
+            }
+        });
+    }
+
+    @Nonnull
+    private static Instant computeWakeupTime(@Nonnull WorldSlumber slumber) {
+        float progress = slumber.getProgressSeconds() / slumber.getIrlDurationSeconds();
+        long totalNanos = Duration.between(slumber.getStartInstant(), slumber.getTargetInstant()).toNanos();
+        long progressNanos = (long)((float)totalNanos * progress);
+        return slumber.getStartInstant().plusNanos(progressNanos);
+    }
+
+    private static boolean isSomeoneAwake(@Nonnull ComponentAccessor<EntityStore> store, @Nonnull ComponentType<EntityStore, PlayerSomnolence> playerSomnolenceComponentType) {
+        World world = ((EntityStore)store.getExternalData()).getWorld();
+        Collection playerRefs = world.getPlayerRefs();
+        if (playerRefs.isEmpty()) {
+            return false;
+        }
+        for (PlayerRef playerRef : playerRefs) {
+            Ref ref = playerRef.getReference();
+            if (ref == null || !ref.isValid()) continue;
+            PlayerSomnolence somnolenceComponent = (PlayerSomnolence)store.getComponent(ref, playerSomnolenceComponentType);
+            if (somnolenceComponent == null) {
+                return true;
+            }
+            PlayerSleep sleepState = somnolenceComponent.getSleepState();
+            return sleepState instanceof PlayerSleep.FullyAwake;
+        }
+        return false;
+    }
+}
+
